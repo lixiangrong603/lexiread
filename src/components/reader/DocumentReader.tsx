@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Bookmark, BookmarkPlus, ChevronLeft, ChevronRight, Loader2, RotateCcw, X } from 'lucide-react';
-import { Book, LookupResult, ParsedBookContent, ReaderBookmark, ReaderTocEntry, TranslatedSentence, TranslationResult, VocabEntry } from '../../types';
+import { Book, JumpTarget, LookupResult, ParsedBookContent, ReaderBookmark, ReaderTocEntry, TranslatedSentence, TranslationResult, VocabEntry } from '../../types';
 import { ReaderFloatingControls } from './ReaderFloatingControls';
 import { SavedVocabLookupPanel, getLookupPanelPosition } from './SavedVocabLookupPanel';
+import { sanitizeHighlightTerm, buildSentenceHighlightKey, normalizeHighlightTerm } from './highlightUtils';
 
 interface DocumentReaderProps {
   book: Book;
@@ -13,7 +14,7 @@ interface DocumentReaderProps {
   onSaveTranslation: (entry: TranslatedSentence) => void;
   onDeleteTranslation: (id: string) => void;
   onUpdateBook: (book: Book) => void;
-  jumpToVocab?: VocabEntry | null;
+  jumpToVocab?: JumpTarget | null;
   onJumpToVocabHandled?: () => void;
 }
 
@@ -53,17 +54,6 @@ function buildHighlightRegex(terms: string[]): RegExp | null {
   } catch {
     return null;
   }
-}
-
-function sanitizeHighlightTerm(term: string) {
-  return term.trim().replace(/\s+/g, ' ');
-}
-
-function normalizeHighlightTerm(term: string) {
-  return sanitizeHighlightTerm(term)
-    .normalize('NFD')
-    .replace(/\p{Diacritic}+/gu, '')
-    .toLowerCase();
 }
 
 function isLikelyWordVariant(candidate: string, base: string) {
@@ -262,20 +252,117 @@ function tokenizeParagraph(
   });
 }
 
-function findJumpTargetHighlight(container: HTMLElement, entry: VocabEntry) {
+function tokenizeSentenceParagraph(
+  text: string,
+  sentenceEntry: TranslatedSentence,
+  wordMap: Map<string, VocabEntry>,
+  wordRegex: RegExp | null,
+  onWordHover: (entry: VocabEntry, rect: DOMRect) => void,
+  onWordLeave: () => void,
+  onSentenceHover: (entry: TranslatedSentence, top: number) => void,
+  onSentenceLeave: () => void,
+  keyPrefix: string,
+): React.ReactNode[] {
+  const sentenceKey = buildSentenceHighlightKey(sentenceEntry.text);
+  let hasAnchor = false;
+
+  const getSentenceDataProps = () => {
+    const dataProps: Record<string, string> = {
+      'data-sentence-text': sentenceKey,
+    };
+
+    if (!hasAnchor) {
+      dataProps['data-sentence-anchor'] = 'true';
+      hasAnchor = true;
+    }
+
+    return dataProps;
+  };
+
+  if (!wordRegex) {
+    return [(
+      <span
+        key={`${keyPrefix}_sentence`}
+        className="sentence-highlight"
+        {...getSentenceDataProps()}
+        onMouseEnter={(e) => {
+          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          onSentenceHover(sentenceEntry, rect.top);
+        }}
+        onMouseLeave={onSentenceLeave}
+      >
+        {text}
+      </span>
+    )];
+  }
+
+  const wordParts = text.split(wordRegex);
+  return wordParts.flatMap<React.ReactNode>((part, index) => {
+    if (!part) {
+      return [];
+    }
+
+    const wordEntry = wordMap.get(part.toLowerCase());
+    if (wordEntry) {
+      return [(
+        <mark
+          key={`${keyPrefix}_word_${index}`}
+          className="vocab-highlight sentence-highlight-inline"
+          data-vocab-word={part.toLowerCase()}
+          {...getSentenceDataProps()}
+          onMouseEnter={(e) => {
+            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            onWordHover(wordEntry, rect);
+          }}
+          onMouseLeave={onWordLeave}
+        >
+          {part}
+        </mark>
+      )];
+    }
+
+    return [(
+      <span
+        key={`${keyPrefix}_text_${index}`}
+        className="sentence-highlight"
+        {...getSentenceDataProps()}
+        onMouseEnter={(e) => {
+          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          onSentenceHover(sentenceEntry, rect.top);
+        }}
+        onMouseLeave={onSentenceLeave}
+      >
+        {part}
+      </span>
+    )];
+  });
+}
+
+function findJumpTargetHighlight(container: HTMLElement, entry: JumpTarget) {
   const preferredTerms = [entry.originalWord, entry.matchedTerm, entry.word]
     .filter((term): term is string => Boolean(term && term.trim()))
     .map((term) => term.trim().toLowerCase());
 
-  if (preferredTerms.length === 0) {
+  const marks = Array.from(container.querySelectorAll<HTMLElement>('.vocab-highlight'));
+  const vocabTarget = marks.find((mark) => {
+    const markText = (mark.textContent ?? '').trim().toLowerCase();
+    return preferredTerms.includes(markText);
+  });
+
+  if (vocabTarget) {
+    return { element: vocabTarget, kind: 'vocab' as const };
+  }
+
+  const sentenceKey = buildSentenceHighlightKey(entry.word ?? '');
+  if (!sentenceKey) {
     return null;
   }
 
-  const marks = Array.from(container.querySelectorAll<HTMLElement>('.vocab-highlight'));
-  return marks.find((mark) => {
-    const markText = (mark.textContent ?? '').trim().toLowerCase();
-    return preferredTerms.includes(markText);
-  }) ?? null;
+  const sentenceNodes = Array.from(container.querySelectorAll<HTMLElement>('[data-sentence-text]'));
+  const sentenceTarget = sentenceNodes.find((node) => node.dataset.sentenceAnchor === 'true' && node.dataset.sentenceText === sentenceKey)
+    ?? sentenceNodes.find((node) => node.dataset.sentenceText === sentenceKey);
+
+  return sentenceTarget ? { element: sentenceTarget, kind: 'sentence' as const } : null;
 }
 
 function tokenizeParagraphCombined(
@@ -294,19 +381,17 @@ function tokenizeParagraphCombined(
     if (!part) return [];
     const sentenceEntry = sentenceMap.get(part.toLowerCase());
     if (sentenceEntry) {
-      return [(
-        <mark
-          key={`sent_${i}`}
-          className="sentence-highlight"
-          onMouseEnter={(e) => {
-            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            onSentenceHover(sentenceEntry, rect.top);
-          }}
-          onMouseLeave={onSentenceLeave}
-        >
-          {part}
-        </mark>
-      )];
+      return tokenizeSentenceParagraph(
+        part,
+        sentenceEntry,
+        wordMap,
+        wordRegex,
+        onWordHover,
+        onWordLeave,
+        onSentenceHover,
+        onSentenceLeave,
+        `sent_${i}`,
+      );
     }
     if (wordRegex) {
       return tokenizeParagraph(part, wordMap, wordRegex, onWordHover, onWordLeave);
@@ -454,9 +539,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     }
 
     const hasToc = (content.toc?.length ?? 0) > 0;
-    const hasBookmarks = (content.bookmarks?.length ?? 0) > 0;
-
-    setIsSidebarOpen(hasToc || hasBookmarks);
+    setIsSidebarOpen(false);
     setSidebarTab(hasToc ? 'toc' : 'bookmarks');
     setBookmarkSyncError('');
   }, [content?.id]);
@@ -560,16 +643,18 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     });
   }, [book, content, onUpdateBook]);
 
-  // Arrow key page navigation
+  const pageIndexRef = useRef(pageIndex);
+  pageIndexRef.current = pageIndex;
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLElement && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
-      if (e.key === 'ArrowRight') { e.preventDefault(); updateProgress(pageIndex + 1); }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); updateProgress(pageIndex - 1); }
+      if (e.key === 'ArrowRight') { e.preventDefault(); updateProgress(pageIndexRef.current + 1); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); updateProgress(pageIndexRef.current - 1); }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [pageIndex, updateProgress]);
+  }, [updateProgress]);
 
   useEffect(() => {
     if (!jumpToVocab || !content || typeof jumpToVocab.pageNumber !== 'number') {
@@ -592,21 +677,24 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
       return;
     }
 
-    const targetMark = findJumpTargetHighlight(article, jumpToVocab);
-    if (!targetMark) {
+    const targetMatch = findJumpTargetHighlight(article, jumpToVocab);
+    if (!targetMatch) {
       onJumpToVocabHandled?.();
       return;
     }
 
+    const { element: targetMark, kind } = targetMatch;
+    const jumpClassName = kind === 'sentence' ? 'sentence-highlight-jump' : 'vocab-highlight-jump';
+
     targetMark.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-    targetMark.classList.add('vocab-highlight-jump');
+    targetMark.classList.add(jumpClassName);
 
     if (jumpHighlightTimerRef.current) {
       clearTimeout(jumpHighlightTimerRef.current);
     }
 
     jumpHighlightTimerRef.current = setTimeout(() => {
-      targetMark.classList.remove('vocab-highlight-jump');
+      targetMark.classList.remove(jumpClassName);
     }, 1600);
 
     onJumpToVocabHandled?.();
@@ -1081,7 +1169,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
         </div>
       </div>
 
-      <ReaderFloatingControls items={floatingControls} />
+      <ReaderFloatingControls items={floatingControls} anchorRef={readerShellRef} />
 
       <AnimatePresence>
         {selection && (

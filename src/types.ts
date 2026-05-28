@@ -27,6 +27,13 @@ export interface Book {
   updatedAt: string;
 }
 
+export interface JumpTarget {
+  word: string;
+  pageNumber?: number;
+  originalWord?: string;
+  matchedTerm?: string;
+}
+
 export interface VocabEntry {
   id: string;
   word: string;

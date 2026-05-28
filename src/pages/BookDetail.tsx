@@ -1,5 +1,5 @@
 import { useParams, useNavigate } from 'react-router-dom';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { PageWrapper } from '../components/layout/PageWrapper';
 import { TextReader } from '../components/reader/TextReader';
@@ -9,7 +9,7 @@ import { SavedVocabLookupPanel, getLookupPanelPosition } from '../components/rea
 import { ArrowLeft, Trash2, Calendar, Pencil, X } from 'lucide-react';
 import { clsx } from 'clsx';
 import { AnimatePresence, motion } from 'motion/react';
-import type { Book, TranslatedSentence, VocabEntry } from '../types';
+import type { Book, JumpTarget, TranslatedSentence, VocabEntry } from '../types';
 
 export default function BookDetail() {
   const { id } = useParams();
@@ -22,7 +22,9 @@ export default function BookDetail() {
   const [editTitle, setEditTitle] = useState('');
   const [editAuthor, setEditAuthor] = useState('');
   const [editError, setEditError] = useState('');
+  const [activeTab, setActiveTab] = useState<'words' | 'translations'>('words');
   const [jumpToVocabId, setJumpToVocabId] = useState<string | null>(null);
+  const [jumpToTranslationId, setJumpToTranslationId] = useState<string | null>(null);
   const [hoveredCollectedWord, setHoveredCollectedWord] = useState<{ entry: VocabEntry; panelTop: number; panelLeft?: number } | null>(null);
   const pageShellRef = useRef<HTMLDivElement>(null);
   const collectedWordHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -48,27 +50,47 @@ export default function BookDetail() {
   }, []);
 
   const handleSaveTranslation = useCallback(async (entry: TranslatedSentence) => {
+    const previous = bookTranslations;
     setBookTranslations(prev => [entry, ...prev.filter(t => t.id !== entry.id)]);
     try {
-      await fetch('/api/translations', {
+      const r = await fetch('/api/translations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(entry),
       });
-    } catch {}
-  }, []);
+      if (!r.ok) throw new Error('Save failed');
+    } catch {
+      setBookTranslations(previous);
+    }
+  }, [bookTranslations]);
 
   const handleDeleteTranslation = useCallback(async (translationId: string) => {
+    const previous = bookTranslations;
     setBookTranslations(prev => prev.filter(t => t.id !== translationId));
     try {
-      await fetch(`/api/translations/${translationId}`, { method: 'DELETE' });
-    } catch {}
-  }, []);
+      const r = await fetch(`/api/translations/${translationId}`, { method: 'DELETE' });
+      if (!r.ok) throw new Error('Delete failed');
+    } catch {
+      setBookTranslations(previous);
+    }
+  }, [bookTranslations]);
 
   const canJumpToCollectedWord = book?.sourceType === 'imported';
-  const jumpTargetVocab = jumpToVocabId
-    ? bookVocab.find((entry) => entry.id === jumpToVocabId) ?? null
-    : null;
+  const jumpTargetVocab: JumpTarget | null = useMemo(() => {
+    if (jumpToVocabId) {
+      return bookVocab.find((entry) => entry.id === jumpToVocabId) ?? null;
+    }
+    if (jumpToTranslationId) {
+      const translation = bookTranslations.find(t => t.id === jumpToTranslationId);
+      if (translation) {
+        return {
+          word: translation.text,
+          pageNumber: translation.pageNumber,
+        };
+      }
+    }
+    return null;
+  }, [jumpToVocabId, jumpToTranslationId, bookVocab, bookTranslations]);
 
   const openEditDialog = () => {
     if (!book) {
@@ -217,7 +239,10 @@ export default function BookDetail() {
               onDeleteTranslation={handleDeleteTranslation}
               onUpdateBook={(updatedBook: Book) => dispatch({ type: 'UPDATE_BOOK', payload: updatedBook })}
               jumpToVocab={jumpTargetVocab}
-              onJumpToVocabHandled={() => setJumpToVocabId(null)}
+              onJumpToVocabHandled={() => {
+                setJumpToVocabId(null);
+                setJumpToTranslationId(null);
+              }}
             />
           ) : book.sourceType === 'imported' ? (
             <DocumentReader
@@ -229,7 +254,10 @@ export default function BookDetail() {
               onDeleteTranslation={handleDeleteTranslation}
               onUpdateBook={(updatedBook) => dispatch({ type: 'UPDATE_BOOK', payload: updatedBook })}
               jumpToVocab={jumpTargetVocab}
-              onJumpToVocabHandled={() => setJumpToVocabId(null)}
+              onJumpToVocabHandled={() => {
+                setJumpToVocabId(null);
+                setJumpToTranslationId(null);
+              }}
             />
           ) : (
             <TextReader
@@ -240,71 +268,152 @@ export default function BookDetail() {
         </div>
 
         <aside className="space-y-6 lg:self-stretch">
-          <div className="bg-surface border border-border rounded-3xl p-5 overflow-hidden lg:flex lg:h-full lg:flex-col">
-            <div className="flex items-center justify-between gap-3 border-b border-bg pb-4">
-              <h3 className="font-serif font-medium text-lg text-text-primary">Collected Words</h3>
-              <span className="bg-bg text-text-secondary px-2.5 py-0.5 rounded-full text-xs font-bold">{bookVocab.length}</span>
+          <div className="bg-surface border border-border rounded-3xl overflow-hidden lg:flex lg:h-full lg:flex-col shadow-sm">
+            <div className="flex border-b border-bg">
+              <button
+                onClick={() => setActiveTab('words')}
+                className={clsx(
+                  'flex-1 px-4 py-4 text-xs font-bold uppercase tracking-[0.18em] transition-all relative',
+                  activeTab === 'words' ? 'text-accent' : 'text-text-muted hover:text-text-secondary'
+                )}
+              >
+                Words
+                {activeTab === 'words' && (
+                  <motion.div layoutId="detail-tab-line" className="absolute bottom-0 left-4 right-4 h-0.5 bg-accent rounded-full" />
+                )}
+              </button>
+              <button
+                onClick={() => setActiveTab('translations')}
+                className={clsx(
+                  'flex-1 px-4 py-4 text-xs font-bold uppercase tracking-[0.18em] transition-all relative',
+                  activeTab === 'translations' ? 'text-accent' : 'text-text-muted hover:text-text-secondary'
+                )}
+              >
+                Translations
+                {activeTab === 'translations' && (
+                  <motion.div layoutId="detail-tab-line" className="absolute bottom-0 left-4 right-4 h-0.5 bg-accent rounded-full" />
+                )}
+              </button>
             </div>
 
-            {bookVocab.length > 0 ? (
-              <div className="mt-4 space-y-1.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
-                {bookVocab.map((v) => (
-                  <motion.div 
-                    key={v.id}
-                    initial={{ opacity: 0, x: 10 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    onClick={() => handleCollectedWordClick(v)}
-                    onDoubleClick={(event) => {
-                      event.preventDefault();
-                      handleCollectedWordHover(v, event.currentTarget);
-                    }}
-                    onKeyDown={canJumpToCollectedWord && typeof v.pageNumber === 'number'
-                      ? (event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
+            <div className="p-5 flex-1 lg:min-h-0 lg:flex lg:flex-col">
+              {activeTab === 'words' ? (
+                <>
+                  <div className="flex items-center justify-between gap-3 mb-4">
+                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">Collected Words</h3>
+                    <span className="bg-bg text-text-secondary px-2 py-0.5 rounded-full text-[10px] font-bold">{bookVocab.length}</span>
+                  </div>
+
+                  {bookVocab.length > 0 ? (
+                    <div className="space-y-1.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
+                      {bookVocab.map((v) => (
+                        <motion.div 
+                          key={v.id}
+                          initial={{ opacity: 0, x: 10 }}
+                          animate={{ opacity: 1, x: 0 }}
+                          onClick={() => handleCollectedWordClick(v)}
+                          onDoubleClick={(event) => {
                             event.preventDefault();
-                            setJumpToVocabId(v.id);
-                          }
-                        }
-                      : undefined}
-                    tabIndex={canJumpToCollectedWord && typeof v.pageNumber === 'number' ? 0 : undefined}
-                    role={canJumpToCollectedWord && typeof v.pageNumber === 'number' ? 'button' : undefined}
-                    className={clsx(
-                      'group rounded-2xl border border-transparent bg-bg/75 px-3 py-2.5 transition-all',
-                      canJumpToCollectedWord && typeof v.pageNumber === 'number'
-                        ? 'cursor-pointer hover:border-border hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/35'
-                        : 'hover:border-border hover:bg-surface'
-                    )}
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate font-serif text-sm font-bold text-accent">{v.word}</span>
-                          {typeof v.pageNumber === 'number' ? (
-                            <span className="flex-shrink-0 rounded-full bg-surface px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-text-muted">
-                              P {v.pageNumber}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                      <button 
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          dispatch({ type: 'DELETE_VOCAB', payload: v.id });
-                        }}
-                        className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full text-text-muted opacity-0 transition-all hover:bg-red-500/10 hover:text-red-500 group-hover:opacity-100"
-                        aria-label={`Delete ${v.word}`}
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                            handleCollectedWordHover(v, event.currentTarget);
+                          }}
+                          onKeyDown={canJumpToCollectedWord && typeof v.pageNumber === 'number'
+                            ? (event) => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                  event.preventDefault();
+                                  setJumpToVocabId(v.id);
+                                }
+                              }
+                            : undefined}
+                          tabIndex={canJumpToCollectedWord && typeof v.pageNumber === 'number' ? 0 : undefined}
+                          role={canJumpToCollectedWord && typeof v.pageNumber === 'number' ? 'button' : undefined}
+                          className={clsx(
+                            'group rounded-2xl border border-transparent bg-bg/75 px-3 py-2.5 transition-all',
+                            canJumpToCollectedWord && typeof v.pageNumber === 'number'
+                              ? 'cursor-pointer hover:border-border hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/35'
+                              : 'hover:border-border hover:bg-surface'
+                          )}
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="truncate font-serif text-sm font-bold text-accent">{v.word}</span>
+                                {typeof v.pageNumber === 'number' ? (
+                                  <span className="flex-shrink-0 rounded-full bg-surface px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-text-muted">
+                                    P {v.pageNumber}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <button 
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                dispatch({ type: 'DELETE_VOCAB', payload: v.id });
+                              }}
+                              className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full text-text-muted opacity-0 transition-all hover:bg-red-500/10 hover:text-red-500 group-hover:opacity-100"
+                              aria-label={`Delete ${v.word}`}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </motion.div>
+                      ))}
                     </div>
-                  </motion.div>
-                ))}
-              </div>
-            ) : (
-              <div className="py-12 text-center lg:flex lg:flex-1 lg:items-center lg:justify-center">
-                <p className="text-xs text-text-muted font-medium">No words collected yet from this book.</p>
-              </div>
-            )}
+                  ) : (
+                    <div className="py-12 text-center lg:flex lg:flex-1 lg:items-center lg:justify-center">
+                      <p className="text-xs text-text-muted font-medium">No words collected yet.</p>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-3 mb-4">
+                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">Translations</h3>
+                    <span className="bg-bg text-text-secondary px-2 py-0.5 rounded-full text-[10px] font-bold">{bookTranslations.length}</span>
+                  </div>
+
+                  {bookTranslations.length > 0 ? (
+                    <div className="space-y-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
+                      {bookTranslations.map((t) => (
+                        <motion.div 
+                          key={t.id}
+                          initial={{ opacity: 0, x: 10 }}
+                          animate={{ opacity: 1, x: 0 }}
+                          onClick={() => {
+                            if (canJumpToCollectedWord) {
+                              setJumpToTranslationId(t.id);
+                            }
+                          }}
+                          className={clsx(
+                            'group rounded-2xl border border-transparent bg-bg px-4 py-3.5 transition-all text-left',
+                            canJumpToCollectedWord ? 'cursor-pointer hover:border-border hover:bg-surface' : ''
+                          )}
+                        >
+                          <div className="flex items-start justify-between gap-3 mb-2">
+                            <span className="text-[10px] font-bold uppercase tracking-widest text-text-muted">Page {t.pageNumber}</span>
+                            <button 
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleDeleteTranslation(t.id);
+                              }}
+                              className="text-text-muted opacity-0 group-hover:opacity-100 hover:text-red-500 transition-all"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                          <p className="text-sm font-serif leading-relaxed text-text-primary mb-2 line-clamp-3 italic">"{t.text}"</p>
+                          <div className="h-px bg-border/40 w-full mb-2" />
+                          <p className="text-xs text-accent font-medium leading-relaxed">{t.translation}</p>
+                        </motion.div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="py-12 text-center lg:flex lg:flex-1 lg:items-center lg:justify-center">
+                      <p className="text-xs text-text-muted font-medium">No translations saved yet.</p>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </aside>
       </div>

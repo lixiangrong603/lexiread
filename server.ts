@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
-import { deletePersistedBook, getSetting, getTranslationsForBook, mergePersistedAppState, persistImportedBook, readPersistedAppState, replacePersistedAppState, setSetting, upsertTranslation, deleteTranslation } from './server/appStateDb';
+import { deletePersistedBook, deleteTranslation, getSetting, getTranslationsForBook, mergePersistedAppState, persistImportedBook, readPersistedAppState, replacePersistedAppState, setSetting, upsertTranslation } from './server/appStateDb';
 import { deleteStoredBook, persistOriginalFile, persistParsedContent, readParsedContent, resolveStoredOriginalFilePath, updateStoredBookmarks } from './server/bookStorage';
 import { lookupFrenchDictionary } from './server/dictionary';
 import { preloadVerbIndex } from './server/verbIndex';
@@ -328,6 +328,15 @@ async function startServer() {
   app.get('/api/books/:bookId/translations', (req, res) => {
     try {
       const entries = getTranslationsForBook(req.params.bookId);
+      res.json(entries);
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to load translations.' });
+    }
+  });
+
+  app.get('/api/translations', (_req, res) => {
+    try {
+      const entries = getTranslationsForBook();
       res.json(entries);
     } catch (error) {
       res.status(500).json({ error: 'Failed to load translations.' });

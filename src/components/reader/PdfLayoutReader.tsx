@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Bookmark, BookmarkPlus, ChevronLeft, ChevronRight, Loader2, RotateCcw, X } from 'lucide-react';
 import type {
   Book,
+  JumpTarget,
   LookupResult,
   ParsedBookContent,
   ReaderBookmark,
@@ -12,6 +13,7 @@ import type {
 } from '../../types';
 import { ReaderFloatingControls } from './ReaderFloatingControls';
 import { SavedVocabLookupPanel, getLookupPanelPosition } from './SavedVocabLookupPanel';
+import { sanitizeHighlightTerm, buildSentenceHighlightKey, normalizeHighlightTerm } from './highlightUtils';
 
 interface PdfLayoutReaderProps {
   book: Book;
@@ -21,7 +23,7 @@ interface PdfLayoutReaderProps {
   onSaveTranslation: (entry: TranslatedSentence) => void;
   onDeleteTranslation: (id: string) => void;
   onUpdateBook: (book: Book) => void;
-  jumpToVocab?: VocabEntry | null;
+  jumpToVocab?: JumpTarget | null;
   onJumpToVocabHandled?: () => void;
 }
 
@@ -93,17 +95,6 @@ function buildHighlightRegex(terms: string[]): RegExp | null {
   }
 }
 
-function sanitizeHighlightTerm(term: string) {
-  return term.trim().replace(/\s+/g, ' ');
-}
-
-function normalizeHighlightTerm(term: string) {
-  return sanitizeHighlightTerm(term)
-    .normalize('NFD')
-    .replace(/\p{Diacritic}+/gu, '')
-    .toLowerCase();
-}
-
 function isLikelyWordVariant(candidate: string, base: string) {
   if (!candidate || !base) {
     return false;
@@ -166,21 +157,54 @@ function registerHighlightTerm(map: Map<string, VocabEntry>, term: string | unde
   }
 }
 
-function findJumpTargetHighlight(container: HTMLElement, entry: VocabEntry) {
+function findJumpTargetHighlight(container: HTMLElement, entry: JumpTarget) {
   const preferredTerms = [entry.originalWord, entry.matchedTerm, entry.word]
     .filter((term): term is string => Boolean(term && term.trim()))
     .map((term) => sanitizeSelectedWord(term).toLowerCase())
     .filter(Boolean);
 
-  if (preferredTerms.length === 0) {
+  const highlights = Array.from(container.querySelectorAll<HTMLElement>('.pdf-saved-vocab-highlight, .vocab-highlight'));
+  const vocabTarget = highlights.find((highlight) => {
+    const text = sanitizeSelectedWord(highlight.textContent ?? '').toLowerCase();
+    return preferredTerms.includes(text);
+  });
+
+  if (vocabTarget) {
+    return { element: vocabTarget, kind: 'vocab' as const };
+  }
+
+  const sentenceKey = buildSentenceHighlightKey(entry.word ?? '');
+  if (!sentenceKey) {
     return null;
   }
 
-  const highlights = Array.from(container.querySelectorAll<HTMLElement>('.pdf-saved-vocab-highlight, .vocab-highlight'));
-  return highlights.find((highlight) => {
-    const text = sanitizeSelectedWord(highlight.textContent ?? '').toLowerCase();
-    return preferredTerms.includes(text);
-  }) ?? null;
+  const textSpans = Array.from(container.querySelectorAll<HTMLElement>('span:not([data-pdf-highlight-fragment="true"])'));
+  const exactSentenceSpan = textSpans.find((span) => buildSentenceHighlightKey(span.textContent ?? '') === sentenceKey);
+  if (exactSentenceSpan) {
+    return { element: exactSentenceSpan, kind: 'sentence' as const };
+  }
+
+  const sentencePrefix = sentenceKey.slice(0, 48).trim();
+  const prefixMatch = textSpans.find((span) => {
+    const text = buildSentenceHighlightKey(span.textContent ?? '');
+    return text.length >= 5 && sentencePrefix.includes(text);
+  });
+  if (prefixMatch) {
+    return { element: prefixMatch, kind: 'sentence' as const };
+  }
+
+  const anchorTokens = sentenceKey.match(/[\p{L}\p{N}'’-]+/gu) ?? [];
+  const anchorToken = anchorTokens.find((token) => token.length >= 4) ?? anchorTokens[0] ?? '';
+  if (!anchorToken) {
+    return null;
+  }
+
+  const tokenMatch = textSpans.find((span) => {
+    const text = buildSentenceHighlightKey(span.textContent ?? '');
+    return text.length >= 3 && (text.includes(anchorToken) || anchorToken.includes(text));
+  });
+
+  return tokenMatch ? { element: tokenMatch, kind: 'sentence' as const } : null;
 }
 
 function applyConjugationCollapse(container: HTMLElement): () => void {
@@ -226,7 +250,7 @@ interface PdfInteractiveCanvasPageProps {
   bookId: string;
   pageNumber: number;
   highlightMap: Map<string, VocabEntry>;
-  jumpToVocab?: VocabEntry | null;
+  jumpToVocab?: JumpTarget | null;
   onJumpToVocabHandled?: () => void;
   onHighlightHover?: (entry: VocabEntry, rect: DOMRect) => void;
   onHighlightLeave?: () => void;
@@ -402,21 +426,24 @@ function PdfInteractiveCanvasPage({
       return;
     }
 
-    const targetHighlight = findJumpTargetHighlight(textLayer, jumpToVocab);
-    if (!targetHighlight) {
+    const targetMatch = findJumpTargetHighlight(textLayer, jumpToVocab);
+    if (!targetMatch) {
       onJumpToVocabHandled?.();
       return;
     }
 
+    const { element: targetHighlight, kind } = targetMatch;
+    const jumpClassName = kind === 'sentence' ? 'pdf-saved-sentence-highlight-jump' : 'pdf-saved-vocab-highlight-jump';
+
     targetHighlight.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-    targetHighlight.classList.add('pdf-saved-vocab-highlight-jump');
+    targetHighlight.classList.add(jumpClassName);
 
     if (jumpHighlightTimerRef.current) {
       clearTimeout(jumpHighlightTimerRef.current);
     }
 
     jumpHighlightTimerRef.current = setTimeout(() => {
-      targetHighlight.classList.remove('pdf-saved-vocab-highlight-jump');
+      targetHighlight.classList.remove(jumpClassName);
     }, 1600);
 
     onJumpToVocabHandled?.();
@@ -559,7 +586,7 @@ export function PdfLayoutReader({
   const [isLoadingContent, setIsLoadingContent] = useState(true);
   const [contentError, setContentError] = useState('');
   const [pageNumber, setPageNumber] = useState(Math.max(book.currentPage || 1, 1));
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [bookmarkSyncError, setBookmarkSyncError] = useState('');
 
   const [selection, setSelection] = useState<SelectionState | null>(null);
@@ -617,6 +644,7 @@ export function PdfLayoutReader({
 
   useEffect(() => {
     setPageNumber(Math.max(book.currentPage || 1, 1));
+    setIsSidebarOpen(false);
   }, [book.currentPage, book.id]);
 
   useEffect(() => {
@@ -691,7 +719,7 @@ export function PdfLayoutReader({
     setIsSidebarOpen((current) => !current);
   }, []);
 
-  const updatePage = (nextPageNumber: number) => {
+  const updatePage = useCallback((nextPageNumber: number) => {
     const clampedPageNumber = Math.min(Math.max(nextPageNumber, 1), totalPages);
     setPageNumber(clampedPageNumber);
     setVocabHover(null);
@@ -709,7 +737,29 @@ export function PdfLayoutReader({
       status: clampedPageNumber >= totalPages ? 'finished' : 'reading',
       updatedAt: new Date().toISOString(),
     });
-  };
+  }, [book, onUpdateBook, totalPages]);
+
+  const pageNumberRef = useRef(pageNumber);
+  pageNumberRef.current = pageNumber;
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.target instanceof HTMLElement && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.isContentEditable)) {
+        return;
+      }
+
+      if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        updatePage(pageNumberRef.current + 1);
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        updatePage(pageNumberRef.current - 1);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [updatePage]);
 
   const persistBookmarks = async (nextBookmarks: ReaderBookmark[], previousBookmarks: ReaderBookmark[]) => {
     setBookmarkSyncError('');
@@ -1100,7 +1150,7 @@ export function PdfLayoutReader({
         </div>
       </div>
 
-      <ReaderFloatingControls items={floatingControls} />
+      <ReaderFloatingControls items={floatingControls} anchorRef={readerShellRef} />
 
       <AnimatePresence>
         {selection && (

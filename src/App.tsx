@@ -6,6 +6,7 @@ import { AnimatePresence } from 'motion/react';
 import Dashboard from './pages/Dashboard';
 import Bookshelf from './pages/Bookshelf';
 import BookDetail from './pages/BookDetail';
+import TranslationsLibrary from './pages/TranslationsLibrary';
 import VocabLibrary from './pages/VocabLibrary';
 
 export default function App() {
@@ -22,6 +23,7 @@ export default function App() {
                 <Route path="/books" element={<Bookshelf />} />
                 <Route path="/books/:id" element={<BookDetail />} />
                 <Route path="/vocab" element={<VocabLibrary />} />
+                <Route path="/translations" element={<TranslationsLibrary />} />
               </Routes>
             </AnimatePresence>
           </div>

@@ -7,6 +7,9 @@ import { normalizeFrench, normalizeFrenchCompact } from './frenchUtils';
 
 const MD_PATH = path.join(process.cwd(), 'data', '新法汉.mdx');
 const CJK_PATTERN = /[㐀-鿿]/;
+const PART_OF_SPEECH_PATTERN = /^(?:v\.[a-z.\s,-]*|n\.[a-z.\s,-]*|adj\.|adv\.|pron\.|pr[ée]p\.|conj\.|interj\.|loc\.)/i;
+const CONJUGATION_NOISE_PATTERN = /动词变位|提示：|变位方法：|^(?:INDICATIF|SUBJONCTIF|CONDITIONNEL|IMP[ÉE]RATIF|INFINITIF|PARTICIPE)\b/i;
+const NUMBERED_SENSE_PATTERN = /^(?:\d+|[①②③④⑤⑥⑦⑧⑨⑩])\s*/;
 
 let mdictInstance: any = null;
 
@@ -42,9 +45,31 @@ function summarizeEntry(entryText: string) {
     .map((line) => line.trim())
     .filter(Boolean);
 
-  const meaningLines = lines.filter((line) => CJK_PATTERN.test(line));
+  const partOfSpeechIndex = lines.findIndex((line) => PART_OF_SPEECH_PATTERN.test(line));
+  const candidateLines = (partOfSpeechIndex >= 0 ? lines.slice(partOfSpeechIndex + 1) : lines)
+    .filter((line) => !CONJUGATION_NOISE_PATTERN.test(line));
+
+  const normalizeMeaningLine = (line: string) => line
+    .replace(NUMBERED_SENSE_PATTERN, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  const numberedMeaningLines = candidateLines
+    .filter((line) => NUMBERED_SENSE_PATTERN.test(line) && CJK_PATTERN.test(line))
+    .map(normalizeMeaningLine)
+    .filter(Boolean);
+
+  if (numberedMeaningLines.length > 0) {
+    return numberedMeaningLines.slice(0, 3).join(' ').trim();
+  }
+
+  const meaningLines = candidateLines
+    .filter((line) => CJK_PATTERN.test(line))
+    .map(normalizeMeaningLine)
+    .filter(Boolean);
+
   const summary = meaningLines.slice(0, 3).join(' ').trim();
-  return summary || lines.slice(0, 4).join(' ');
+  return summary || candidateLines.slice(0, 4).join(' ');
 }
 
 function isDictionaryMatch(input: unknown): input is DictionaryMatch {

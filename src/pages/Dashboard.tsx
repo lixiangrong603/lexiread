@@ -14,12 +14,6 @@ function ProgressBar({ book }: { book: Book }) {
     <>
       <div className="flex justify-between text-[10px] font-bold text-text-secondary uppercase mb-2">
         <span>Progress {progress}%</span>
-        <span className={clsx(
-          "px-2 rounded-full text-white",
-          book.language === 'EN' ? "bg-en" : "bg-fr"
-        )}>
-          {book.language}
-        </span>
       </div>
       <div className="h-2 bg-accent-light rounded-full overflow-hidden">
         <div

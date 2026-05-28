@@ -416,10 +416,16 @@ function mapTranslationRow(row: Record<string, unknown>): TranslatedSentence {
   };
 }
 
-export function getTranslationsForBook(bookId: string): TranslatedSentence[] {
+export function getTranslationsForBook(bookId?: string): TranslatedSentence[] {
+  if (bookId) {
+    const rows = database.prepare(
+      'SELECT * FROM translated_sentences WHERE book_id = ? ORDER BY saved_at DESC'
+    ).all(bookId) as Record<string, unknown>[];
+    return rows.map(mapTranslationRow);
+  }
   const rows = database.prepare(
-    'SELECT * FROM translated_sentences WHERE book_id = ? ORDER BY saved_at DESC'
-  ).all(bookId) as Record<string, unknown>[];
+    'SELECT * FROM translated_sentences ORDER BY saved_at DESC'
+  ).all() as Record<string, unknown>[];
   return rows.map(mapTranslationRow);
 }
 

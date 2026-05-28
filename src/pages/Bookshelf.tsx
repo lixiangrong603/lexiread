@@ -1,29 +1,21 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, type FormEvent } from 'react';
 import { useApp } from '../context/AppContext';
 import { PageWrapper } from '../components/layout/PageWrapper';
 import { Plus, X, Search, Upload, Loader2, Trash2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx } from 'clsx';
-import { Book, COVER_COLORS } from '../types';
+import { Book } from '../types';
 import { Link } from 'react-router-dom';
 
 export default function Bookshelf() {
   const { state, dispatch } = useApp();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [addMode, setAddMode] = useState<'manual' | 'import'>('import');
   const [isImporting, setIsImporting] = useState(false);
   const [bookToDelete, setBookToDelete] = useState<Book | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [importError, setImportError] = useState('');
-
-  const [newBook, setNewBook] = useState({
-    title: '',
-    author: '',
-    language: 'EN' as 'EN' | 'FR',
-    totalPages: 0,
-  });
 
   const [importForm, setImportForm] = useState({
     title: '',
@@ -32,27 +24,7 @@ export default function Bookshelf() {
     file: null as File | null,
   });
 
-  const handleAddBook = (e: React.FormEvent) => {
-    e.preventDefault();
-    const randomColor = COVER_COLORS[Math.floor(Math.random() * COVER_COLORS.length)];
-    
-    const book: Book = {
-      id: `b_${Date.now()}`,
-      ...newBook,
-      currentPage: 0,
-      status: 'reading',
-      coverColor: randomColor,
-      sourceType: 'manual',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    dispatch({ type: 'ADD_BOOK', payload: book });
-    setIsModalOpen(false);
-    setNewBook({ title: '', author: '', language: 'EN', totalPages: 0 });
-  };
-
-  const handleImportBook = async (e: React.FormEvent) => {
+  const handleImportBook = async (e: FormEvent) => {
     e.preventDefault();
     if (!importForm.file) {
       setImportError('Please choose a PDF or EPUB file first.');
@@ -84,7 +56,6 @@ export default function Bookshelf() {
       dispatch({ type: 'ADD_BOOK', payload: payload.book as Book });
       setIsModalOpen(false);
       setImportForm({ title: '', author: '', language: 'FR', file: null });
-      setAddMode('import');
     } catch (error) {
       setImportError(error instanceof Error ? error.message : 'Import failed.');
     } finally {
@@ -239,155 +210,71 @@ export default function Bookshelf() {
                 </button>
               </div>
 
-              <div className="bg-bg p-1 rounded-full mb-6 flex gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAddMode('import');
-                    setImportError('');
-                  }}
-                  className={clsx(
-                    'flex-1 py-2 rounded-full text-xs font-bold uppercase tracking-[0.14em] transition-colors',
-                    addMode === 'import' ? 'bg-surface text-text-primary shadow-sm' : 'text-text-secondary'
-                  )}
-                >
-                  Import PDF/EPUB
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAddMode('manual')}
-                  className={clsx(
-                    'flex-1 py-2 rounded-full text-xs font-bold uppercase tracking-[0.14em] transition-colors',
-                    addMode === 'manual' ? 'bg-surface text-text-primary shadow-sm' : 'text-text-secondary'
-                  )}
-                >
-                  Manual Entry
-                </button>
-              </div>
-              
-              {addMode === 'manual' ? (
-                <form onSubmit={handleAddBook} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Book Title</label>
+              <form onSubmit={handleImportBook} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">File</label>
+                  <label className="w-full px-4 py-4 bg-bg border border-dashed border-border rounded-xl flex items-center gap-3 text-sm text-text-secondary cursor-pointer hover:border-accent/60 transition-colors">
+                    <Upload size={18} className="text-accent" />
+                    <span className="font-medium truncate">{importForm.file ? importForm.file.name : 'Choose a PDF or EPUB file'}</span>
                     <input
-                      required
-                      type="text"
-                      className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
-                      placeholder="e.g. The Great Gatsby"
-                      value={newBook.title}
-                      onChange={e => setNewBook({...newBook, title: e.target.value})}
+                      type="file"
+                      accept=".pdf,.epub"
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0] ?? null;
+                        setImportForm((prev) => ({ ...prev, file }));
+                      }}
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Author</label>
-                    <input
-                      required
-                      type="text"
-                      className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
-                      placeholder="e.g. F. Scott Fitzgerald"
-                      value={newBook.author}
-                      onChange={e => setNewBook({...newBook, author: e.target.value})}
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Language</label>
-                      <select
-                        className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
-                        value={newBook.language}
-                        onChange={e => setNewBook({...newBook, language: e.target.value as 'EN' | 'FR'})}
-                      >
-                        <option value="EN">English</option>
-                        <option value="FR">French</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Total Pages</label>
-                      <input
-                        required
-                        type="number"
-                        min="1"
-                        className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
-                        placeholder="e.g. 180"
-                        value={newBook.totalPages || ''}
-                        onChange={e => setNewBook({...newBook, totalPages: parseInt(e.target.value) || 0})}
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    className="w-full bg-accent text-white py-3 rounded-xl font-bold shadow-sm hover:bg-opacity-90 transition-all mt-4"
+                  </label>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Title (optional)</label>
+                  <input
+                    type="text"
+                    className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
+                    placeholder="Use file metadata if empty"
+                    value={importForm.title}
+                    onChange={(event) => setImportForm((prev) => ({ ...prev, title: event.target.value }))}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Author (optional)</label>
+                  <input
+                    type="text"
+                    className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
+                    placeholder="Use file metadata if empty"
+                    value={importForm.author}
+                    onChange={(event) => setImportForm((prev) => ({ ...prev, author: event.target.value }))}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Language</label>
+                  <select
+                    className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
+                    value={importForm.language}
+                    onChange={(event) => setImportForm((prev) => ({ ...prev, language: event.target.value as 'EN' | 'FR' }))}
                   >
-                    Save to Bookshelf
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handleImportBook} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">File</label>
-                    <label className="w-full px-4 py-4 bg-bg border border-dashed border-border rounded-xl flex items-center gap-3 text-sm text-text-secondary cursor-pointer hover:border-accent/60 transition-colors">
-                      <Upload size={18} className="text-accent" />
-                      <span className="font-medium truncate">{importForm.file ? importForm.file.name : 'Choose a PDF or EPUB file'}</span>
-                      <input
-                        type="file"
-                        accept=".pdf,.epub"
-                        className="hidden"
-                        onChange={(event) => {
-                          const file = event.target.files?.[0] ?? null;
-                          setImportForm((prev) => ({ ...prev, file }));
-                        }}
-                      />
-                    </label>
-                  </div>
+                    <option value="FR">French</option>
+                    <option value="EN">English</option>
+                  </select>
+                </div>
 
-                  <div>
-                    <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Title (optional)</label>
-                    <input
-                      type="text"
-                      className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
-                      placeholder="Use file metadata if empty"
-                      value={importForm.title}
-                      onChange={(event) => setImportForm((prev) => ({ ...prev, title: event.target.value }))}
-                    />
-                  </div>
+                {importError ? (
+                  <p className="text-xs text-red-500 font-medium">{importError}</p>
+                ) : null}
 
-                  <div>
-                    <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Author (optional)</label>
-                    <input
-                      type="text"
-                      className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
-                      placeholder="Use file metadata if empty"
-                      value={importForm.author}
-                      onChange={(event) => setImportForm((prev) => ({ ...prev, author: event.target.value }))}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Language</label>
-                    <select
-                      className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
-                      value={importForm.language}
-                      onChange={(event) => setImportForm((prev) => ({ ...prev, language: event.target.value as 'EN' | 'FR' }))}
-                    >
-                      <option value="FR">French</option>
-                      <option value="EN">English</option>
-                    </select>
-                  </div>
-
-                  {importError ? (
-                    <p className="text-xs text-red-500 font-medium">{importError}</p>
-                  ) : null}
-
-                  <button
-                    type="submit"
-                    disabled={isImporting}
-                    className="w-full bg-accent text-white py-3 rounded-xl font-bold shadow-sm hover:bg-opacity-90 transition-all mt-4 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                  >
-                    {isImporting ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
-                    {isImporting ? 'Importing and Parsing...' : 'Import to Bookshelf'}
-                  </button>
-                </form>
-              )}
+                <button
+                  type="submit"
+                  disabled={isImporting}
+                  className="w-full bg-accent text-white py-3 rounded-xl font-bold shadow-sm hover:bg-opacity-90 transition-all mt-4 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  {isImporting ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
+                  {isImporting ? 'Importing and Parsing...' : 'Import to Bookshelf'}
+                </button>
+              </form>
             </motion.div>
           </div>
         )}

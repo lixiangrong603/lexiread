@@ -102,11 +102,11 @@ html.dark {
   .reader-floating-controls {
     position: absolute;
     right: -1px;
-    top: 50%;
+    top: 6.75rem;
     z-index: 40;
     display: flex;
     align-items: center;
-    transform: translateY(-50%);
+    transform: none;
     pointer-events: none;
   }
 
@@ -427,15 +427,20 @@ html.dark {
   }
 
   .pdf-text-layer .pdf-saved-vocab-highlight {
-    background: rgba(212, 232, 184, 0.82);
+    background: rgba(207, 232, 185, 0.84);
     box-shadow: inset 0 -2px 0 rgba(45, 80, 22, 0.92);
     border-radius: 2px;
     color: transparent;
   }
 
   .pdf-text-layer .pdf-saved-vocab-highlight-jump {
-    background: rgba(253, 230, 138, 0.94);
-    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.24), inset 0 -2px 0 rgba(180, 83, 9, 0.95);
+    background: rgba(183, 219, 153, 0.96);
+    box-shadow: 0 0 0 4px rgba(45, 80, 22, 0.18), inset 0 -2px 0 rgba(35, 70, 15, 0.96);
+  }
+
+  .pdf-text-layer .pdf-saved-sentence-highlight-jump {
+    background: transparent;
+    box-shadow: inset 0 -2px 0 rgba(199, 57, 47, 0.96), 0 0 0 3px rgba(199, 57, 47, 0.14);
   }
 
   .dict-html .cont-verb-list dd {
@@ -480,8 +485,8 @@ html.dark {
 
   /* vocab highlight in reader */
   .vocab-highlight {
-    background-color: #D4E8B8;
-    border-bottom: 2px solid #2D5016;
+    background-color: #cfe8b9;
+    border-bottom: 2px solid #2d5016;
     border-radius: 2px;
     padding: 0 1px;
     cursor: default;
@@ -491,29 +496,50 @@ html.dark {
     transition: background-color 0.15s;
   }
   .vocab-highlight:hover {
-    background-color: #BCD9A0;
+    background-color: #b8daa0;
   }
   .vocab-highlight-jump {
-    background-color: #FDE68A;
-    border-bottom-color: #B45309;
-    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.22);
+    background-color: #b7db99;
+    border-bottom-color: #23460f;
+    box-shadow: 0 0 0 4px rgba(45, 80, 22, 0.16);
     transition: background-color 0.2s, border-color 0.2s, box-shadow 0.2s;
   }
 
   /* sentence translation highlight in reader */
   .sentence-highlight {
-    background-color: #FEF3C7;
-    border-bottom: 2px solid #D97706;
-    border-radius: 2px;
-    padding: 0 1px;
+    background: transparent;
+    text-decoration-line: underline;
+    text-decoration-color: #c7392f;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.16em;
+    text-decoration-skip-ink: none;
     cursor: default;
     color: inherit;
     font-style: inherit;
     font-weight: inherit;
-    transition: background-color 0.15s;
+    transition: text-decoration-color 0.15s;
   }
   .sentence-highlight:hover {
-    background-color: #FDE68A;
+    background: transparent;
+    text-decoration-color: #a52820;
+  }
+
+  .sentence-highlight-jump {
+    background: transparent;
+    text-decoration-color: #8f1d16;
+    text-decoration-thickness: 3px;
+  }
+
+  .sentence-highlight-inline {
+    text-decoration-line: underline;
+    text-decoration-color: #c7392f;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.16em;
+    text-decoration-skip-ink: none;
+  }
+
+  .sentence-highlight-inline:hover {
+    text-decoration-color: #a52820;
   }
 
   /* hide UI-only elements */
@@ -601,13 +627,35 @@ html.dark {
   html.dark .vocab-highlight:hover {
     background-color: #254B12;
   }
+  html.dark .vocab-highlight-jump {
+    background-color: #315f18;
+    border-bottom-color: #8fd053;
+    box-shadow: 0 0 0 4px rgba(104, 168, 50, 0.16);
+  }
 
   html.dark .sentence-highlight {
-    background-color: #3B2D00;
-    border-bottom-color: #C08010;
+    background: transparent;
+    text-decoration-color: #ef6b63;
   }
   html.dark .sentence-highlight:hover {
-    background-color: #4A3900;
+    background: transparent;
+    text-decoration-color: #ff8d85;
+  }
+
+  html.dark .sentence-highlight-jump {
+    text-decoration-color: #ff8d85;
+  }
+
+  html.dark .sentence-highlight-inline {
+    text-decoration-color: #ef6b63;
+  }
+
+  html.dark .sentence-highlight-inline:hover {
+    text-decoration-color: #ff8d85;
+  }
+
+  html.dark .pdf-text-layer .pdf-saved-sentence-highlight-jump {
+    box-shadow: inset 0 -2px 0 rgba(255, 141, 133, 0.96), 0 0 0 3px rgba(255, 141, 133, 0.14);
   }
 
   html.dark .reader-floating-controls__edge {
