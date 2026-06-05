@@ -39,6 +39,7 @@ export interface VocabEntry {
   word: string;
   language: 'EN' | 'FR';
   definition: string;
+  details?: string;
   example: string;
   exampleTranslation: string;
   userNote: string;
@@ -97,12 +98,44 @@ export interface LookupResult {
   source: 'dictionary' | 'ai';
   details?: string;
   matchedTerm?: string;
+  dictionaryId?: string;
 }
+
+export interface DictionaryMeta {
+  id: string;
+  name: string;
+  language: 'EN' | 'FR';
+}
+
+export const BUILTIN_DICTIONARIES: DictionaryMeta[] = [
+  { id: 'xin-fahan', name: '新法汉', language: 'FR' },
+  { id: 'lerobert-dixel', name: 'Le Robert DixEL', language: 'FR' },
+  { id: 'yinghan-dacidian', name: '英汉大词典（第2版）', language: 'EN' },
+];
 
 export interface AppStats {
   totalBooksFinished: number;
   totalWordsLearned: number;
   currentlyReading: Book[];
+}
+
+export interface ReviewStats {
+  todayDue: number;
+  todayDone: number;
+  todayRemaining: number;
+  streak: number;
+  totalReviewed: number;
+}
+
+export interface ReviewDueWord extends VocabEntry {
+  ef: number;
+  interval: number;
+  repetitions: number;
+}
+
+export interface ReviewResult {
+  vocabId: string;
+  quality: 0 | 3 | 5;
 }
 
 export interface TranslationResult {

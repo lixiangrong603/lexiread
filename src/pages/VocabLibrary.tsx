@@ -1,15 +1,16 @@
 import { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { PageWrapper } from '../components/layout/PageWrapper';
-import { Search, Filter, BookIcon, Trash2, ExternalLink, BookMarked } from 'lucide-react';
+import { Search, Filter, BookIcon, Trash2, ExternalLink, BookMarked, CirclePause, Play } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx } from 'clsx';
 import { Link } from 'react-router-dom';
 
 export default function VocabLibrary() {
-  const { state, dispatch } = useApp();
+  const { state, dispatch, reviewStats, refreshReviewStats } = useApp();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedBookId, setSelectedBookId] = useState<string>('all');
+  const [pausedVocabIds, setPausedVocabIds] = useState<Set<string>>(new Set());
 
   const filteredVocab = useMemo(() => state.vocab.filter(v => {
     const matchesSearch = v.word.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -18,8 +19,55 @@ export default function VocabLibrary() {
     return matchesSearch && matchesBook;
   }), [state.vocab, searchQuery, selectedBookId]);
 
+  const handleDelete = async (vocabId: string) => {
+    try {
+      const res = await fetch(`/api/vocab/${vocabId}`, { method: 'DELETE' });
+      if (res.ok) {
+        dispatch({ type: 'DELETE_VOCAB', payload: vocabId });
+      }
+    } catch {
+      // Will retry next time
+    }
+  };
+
+  const handleTogglePause = async (vocabId: string) => {
+    const wasPaused = pausedVocabIds.has(vocabId);
+    setPausedVocabIds(prev => {
+      const next = new Set(prev);
+      if (wasPaused) next.delete(vocabId);
+      else next.add(vocabId);
+      return next;
+    });
+    try {
+      const res = await fetch(`/api/review/${vocabId}/toggle-pause`, { method: 'PUT' });
+      if (res.ok) {
+        refreshReviewStats();
+      }
+    } catch {
+      // Revert on failure
+      setPausedVocabIds(prev => {
+        const next = new Set(prev);
+        if (wasPaused) next.add(vocabId);
+        else next.delete(vocabId);
+        return next;
+      });
+    }
+  };
+
   return (
     <PageWrapper title="Vocabulary Library" subtitle="Your carefully curated words and phrases">
+      {reviewStats && reviewStats.todayDue > 0 && (
+        <div className="bg-accent-light border border-accent/20 rounded-2xl p-4 flex items-center justify-between mb-6">
+          <div>
+            <p className="text-sm font-bold text-accent">{reviewStats.todayDue} words due for review today</p>
+            <p className="text-xs text-text-secondary mt-0.5">Keep your streak going!</p>
+          </div>
+          <Link to="/review" className="bg-accent text-white px-5 py-2 rounded-full text-sm font-bold shadow-sm hover:bg-opacity-90 transition-all flex-shrink-0">
+            Start Review
+          </Link>
+        </div>
+      )}
+
       <div className="bg-surface rounded-3xl border border-border p-6 mb-12 shadow-sm">
         <div className="flex flex-col md:flex-row md:items-center gap-6">
           <div className="relative flex-1">
@@ -101,11 +149,18 @@ export default function VocabLibrary() {
                     <span className="hidden lg:inline text-[10px] text-text-muted font-bold mr-2 whitespace-nowrap">
                       {new Date(v.savedAt).toLocaleDateString()}
                     </span>
+                    <button
+                      onClick={() => handleTogglePause(v.id)}
+                      className="p-1.5 text-text-muted hover:text-accent rounded-lg hover:bg-bg transition-colors"
+                      title="Toggle review pause"
+                    >
+                      {pausedVocabIds.has(v.id) ? <Play size={15} /> : <CirclePause size={15} />}
+                    </button>
                     <Link to={`/books/${v.bookId}`} className="p-1.5 text-text-muted hover:text-accent rounded-lg hover:bg-bg transition-colors" title="Open source book">
                       <ExternalLink size={15} />
                     </Link>
                     <button
-                      onClick={() => dispatch({ type: 'DELETE_VOCAB', payload: v.id })}
+                      onClick={() => handleDelete(v.id)}
                       className="p-1.5 text-text-muted hover:text-red-500 rounded-lg hover:bg-red-500/10 transition-colors"
                       title="Delete"
                     >

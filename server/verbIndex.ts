@@ -6,18 +6,12 @@ import { readFile } from 'fs/promises';
 import path from 'path';
 import { normalizeFrenchCompact } from './frenchUtils';
 
-const CONJUGATIONS_PATH = path.join(process.cwd(), 'data', 'verbecc_conjugations_complete_full.json');
-
 let formIndex: Map<string, string[]> | null = null;
 let buildPromise: Promise<void> | null = null;
+let conjugationsPath: string = path.join(process.cwd(), 'data', 'verbecc_conjugations_complete_full.json');
 
 /**
  * Extract the meaningful verb form from a conjugated phrase.
- * Returns the last alphabetic token:
- *   "j'abaisse"          → "abaisse"
- *   "tu as confirmé"     → "confirmé"
- *   "que j'aille"        → "aille"
- *   "abaissé"            → "abaissé"
  */
 function extractBareForm(phrase: string): string {
   const tokens = phrase.split(/[\s’'`]+/);
@@ -29,7 +23,7 @@ function extractBareForm(phrase: string): string {
 }
 
 async function buildIndex(): Promise<void> {
-  const raw = await readFile(CONJUGATIONS_PATH, 'utf-8');
+  const raw = await readFile(conjugationsPath, 'utf-8');
   const data = JSON.parse(raw) as {
     conjugations: Record<
       string,
@@ -58,7 +52,6 @@ async function buildIndex(): Promise<void> {
     }
   }
 
-  // Sort each list: shorter infinitives first (prefer base forms like "être" over longer ones)
   for (const list of index.values()) {
     list.sort((a, b) => a.length - b.length);
   }
@@ -77,20 +70,18 @@ function ensureIndex(): Promise<void> {
   return buildPromise;
 }
 
-/**
- * Returns possible infinitives for a given (possibly conjugated) French word.
- * Returns an empty array when the word is not found in the index.
- */
-export async function deconjugate(word: string): Promise<string[]> {
-  await ensureIndex();
-  const key = normalizeFrenchCompact(word);
-  return formIndex!.get(key) ?? [];
+/** Set the conjugations JSON file path and reset the index. */
+export function initVerbIndex(jsonPath: string): void {
+  conjugationsPath = jsonPath;
+  formIndex = null;
+  buildPromise = null;
 }
 
-/**
- * Start building the index in the background at server startup
- * so the first real query doesn't incur the full load latency.
- */
+export async function deconjugate(word: string): Promise<string[]> {
+  await ensureIndex();
+  return formIndex!.get(normalizeFrenchCompact(word)) ?? [];
+}
+
 export function preloadVerbIndex(): void {
   void ensureIndex();
 }

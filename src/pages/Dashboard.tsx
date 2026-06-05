@@ -26,7 +26,7 @@ function ProgressBar({ book }: { book: Book }) {
 }
 
 export default function Dashboard() {
-  const { getStats, state } = useApp();
+  const { getStats, state, reviewStats } = useApp();
   const [activeTab, setActiveTab] = useState<'reading' | 'finished'>('reading');
   
   const stats = useMemo(() => getStats(), [state.books, state.vocab]);
@@ -40,7 +40,7 @@ export default function Dashboard() {
 
   return (
     <PageWrapper title="LexiRead" subtitle="Welcome back to your digital library">
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-12">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-12">
         <button 
           onClick={() => setActiveTab(prev => prev === 'finished' ? 'reading' : 'finished')}
           className={clsx(
@@ -62,6 +62,34 @@ export default function Dashboard() {
           <div className="text-3xl font-serif font-bold text-accent group-hover:scale-110 transition-transform">{state.books.length}</div>
           <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">Total Library Size</div>
         </Link>
+
+        {/* Review card */}
+        <div className="bg-surface p-6 rounded-2xl border shadow-sm flex flex-col items-center justify-center text-center gap-2 transition-all hover:border-accent hover:bg-accent/[0.02] group"
+          style={{ borderColor: reviewStats && reviewStats.todayDue > 0 ? 'var(--color-accent)' : undefined }}
+        >
+          {reviewStats && reviewStats.todayDue > 0 ? (
+            <>
+              <div className="text-3xl font-serif font-bold text-accent group-hover:scale-110 transition-transform">{reviewStats.todayDue}</div>
+              <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">Words to Review Today</div>
+              <Link to="/review" className="mt-2 bg-accent text-white px-6 py-2 rounded-full text-xs font-bold shadow-sm hover:bg-opacity-90 transition-all">
+                Start Review
+              </Link>
+            </>
+          ) : reviewStats ? (
+            <>
+              <div className="text-3xl">✅</div>
+              <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">All Caught Up</div>
+              {reviewStats.streak > 0 && (
+                <div className="text-xs font-bold text-accent mt-1">🔥 {reviewStats.streak} day streak</div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="text-3xl font-serif font-bold text-text-muted">—</div>
+              <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">Review Stats Loading</div>
+            </>
+          )}
+        </div>
       </div>
 
       <section>

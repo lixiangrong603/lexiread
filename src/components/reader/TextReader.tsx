@@ -83,6 +83,7 @@ export const TextReader = ({ book, onSaveVocab }: TextReaderProps) => {
       word: lookupResult.word,
       language: book.language,
       definition: lookupResult.definition,
+      details: lookupResult.details,
       example: lookupResult.example,
       exampleTranslation: lookupResult.example_translation,
       userNote: userNote,

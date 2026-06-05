@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Bookmark, BookmarkPlus, ChevronLeft, ChevronRight, Loader2, RotateCcw, X } from 'lucide-react';
-import { Book, JumpTarget, LookupResult, ParsedBookContent, ReaderBookmark, ReaderTocEntry, TranslatedSentence, TranslationResult, VocabEntry } from '../../types';
+import { Bookmark, ChevronLeft, ChevronRight, Loader2, X } from 'lucide-react';
+import { Book, JumpTarget, ParsedBookContent, ReaderBookmark, ReaderTocEntry, TranslatedSentence, VocabEntry } from '../../types';
 import { ReaderFloatingControls } from './ReaderFloatingControls';
 import { SavedVocabLookupPanel, getLookupPanelPosition } from './SavedVocabLookupPanel';
+import { DictionaryPanel } from './DictionaryPanel';
+import { TranslationPanel } from './TranslationPanel';
 import { sanitizeHighlightTerm, buildSentenceHighlightKey, normalizeHighlightTerm } from './highlightUtils';
 
 interface DocumentReaderProps {
@@ -135,90 +137,6 @@ function buildSentenceHighlightRegex(sentences: string[]): RegExp | null {
   } catch {
     return null;
   }
-}
-
-interface LookupPanelBodyProps {
-  lookupResult: LookupResult | null;
-  isLoading?: boolean;
-  lookupError?: string;
-  canUseAiLookup?: boolean;
-  onUseAiLookup?: () => void;
-  dictPanelRef?: React.RefObject<HTMLDivElement | null>;
-  footer?: React.ReactNode;
-}
-
-function LookupPanelBody({
-  lookupResult,
-  isLoading = false,
-  lookupError = '',
-  canUseAiLookup = false,
-  onUseAiLookup,
-  dictPanelRef,
-  footer = null,
-}: LookupPanelBodyProps) {
-  if (isLoading) {
-    return (
-      <div className="py-8 flex flex-col items-center justify-center text-text-muted gap-2">
-        <Loader2 size={24} className="animate-spin text-accent" />
-        <span className="text-[10px] font-bold uppercase tracking-[0.2em]">Looking up</span>
-      </div>
-    );
-  }
-
-  if (lookupResult) {
-    return (
-      <div className="space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <span className="px-2.5 py-1 rounded-full bg-bg text-[10px] font-bold uppercase tracking-[0.16em] text-text-secondary">
-            {lookupResult.source === 'dictionary' ? 'Local Dictionary' : 'AI Lookup'}
-          </span>
-          {lookupResult.matchedTerm && lookupResult.matchedTerm !== lookupResult.word ? (
-            <span className="text-[10px] text-text-muted">Matched {lookupResult.matchedTerm}</span>
-          ) : null}
-        </div>
-
-        {!lookupResult.details ? (
-          <div className="bg-bg p-3 rounded-lg border-l-4 border-accent">
-            <p className="text-sm font-bold text-text-primary leading-tight">{lookupResult.definition}</p>
-          </div>
-        ) : null}
-
-        {lookupResult.details ? (
-          <div
-            ref={dictPanelRef}
-            className="dict-html"
-            dangerouslySetInnerHTML={{ __html: lookupResult.details }}
-          />
-        ) : null}
-
-        {lookupResult.example ? (
-          <div className="space-y-1">
-            <p className="text-[10px] font-bold text-text-muted uppercase tracking-tight">Example</p>
-            <p className="text-sm italic text-text-primary leading-snug">"{lookupResult.example}"</p>
-            {lookupResult.example_translation ? (
-              <p className="text-xs text-text-secondary">{lookupResult.example_translation}</p>
-            ) : null}
-          </div>
-        ) : null}
-
-        {footer}
-      </div>
-    );
-  }
-
-  return (
-    <div className="py-4 text-center">
-      <p className="text-xs text-red-500">{lookupError || 'Lookup failed. Try again.'}</p>
-      {canUseAiLookup && onUseAiLookup ? (
-        <button
-          onClick={onUseAiLookup}
-          className="mt-3 inline-flex items-center justify-center px-3 py-2 rounded-full bg-accent text-white text-[11px] font-bold tracking-wide hover:bg-accent/90 transition-colors"
-        >
-          Use AI Lookup
-        </button>
-      ) : null}
-    </div>
-  );
 }
 
 function tokenizeParagraph(
@@ -400,37 +318,6 @@ function tokenizeParagraphCombined(
   });
 }
 
-function applyConjugationCollapse(container: HTMLElement): () => void {
-  const verbBlocks = Array.from(container.querySelectorAll<HTMLElement>('.content-verb'));
-  verbBlocks.forEach((block) => { block.style.display = 'none'; });
-
-  const handlers: Array<[HTMLElement, EventListener]> = [];
-  const labelBtns = Array.from(container.querySelectorAll<HTMLElement>('.labelbtn'));
-  labelBtns.forEach((btn) => {
-    let verbBlock: HTMLElement | null = null;
-    let sibling = btn.nextElementSibling as HTMLElement | null;
-    while (sibling) {
-      if (sibling.classList.contains('content-verb')) { verbBlock = sibling; break; }
-      sibling = sibling.nextElementSibling as HTMLElement | null;
-    }
-    if (!verbBlock) {
-      const parent = btn.parentElement;
-      let ps = parent?.nextElementSibling as HTMLElement | null;
-      while (ps) {
-        if (ps.classList.contains('content-verb')) { verbBlock = ps; break; }
-        ps = ps.nextElementSibling as HTMLElement | null;
-      }
-    }
-    if (verbBlock) {
-      const vb = verbBlock;
-      const toggle: EventListener = () => { vb.style.display = vb.style.display === 'none' ? '' : 'none'; };
-      btn.addEventListener('click', toggle);
-      handlers.push([btn, toggle]);
-    }
-  });
-  return () => handlers.forEach(([btn, h]) => btn.removeEventListener('click', h));
-}
-
 interface SelectionState {
   word: string;
   originalTextWord: string;
@@ -474,25 +361,13 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
   const [isLoadingContent, setIsLoadingContent] = useState(true);
   const [contentError, setContentError] = useState('');
   const [selection, setSelection] = useState<SelectionState | null>(null);
-  const [lookupResult, setLookupResult] = useState<LookupResult | null>(null);
-  const [isLookupLoading, setIsLookupLoading] = useState(false);
-  const [lookupError, setLookupError] = useState('');
-  const [canUseAiLookup, setCanUseAiLookup] = useState(false);
-  const [pendingLookupWord, setPendingLookupWord] = useState('');
-  const [userNote, setUserNote] = useState('');
   const [pageIndex, setPageIndex] = useState(Math.max((book.currentPage || 1) - 1, 0));
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<'toc' | 'bookmarks'>('toc');
   const [bookmarkSyncError, setBookmarkSyncError] = useState('');
-  const [editableWord, setEditableWord] = useState('');
   const [vocabHover, setVocabHover] = useState<{ entry: VocabEntry; panelTop: number; panelLeft?: number } | null>(null);
   const [sentenceHover, setSentenceHover] = useState<{ entry: TranslatedSentence; top: number } | null>(null);
   const [sentenceSelection, setSentenceSelection] = useState<{ text: string; pageNumber: number } | null>(null);
-  const [translationResult, setTranslationResult] = useState<TranslationResult | null>(null);
-  const [isTranslateLoading, setIsTranslateLoading] = useState(false);
-  const [translateError, setTranslateError] = useState('');
-  const editableWordRef = useRef<HTMLInputElement>(null);
-  const dictPanelRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const readerShellRef = useRef<HTMLDivElement>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -570,12 +445,6 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     : null;
   const canToggleSidebar = tocEntries.length > 0 || bookmarks.length > 0 || sidebarTab === 'bookmarks';
   const shouldShowSidebar = isSidebarOpen && (tocEntries.length > 0 || bookmarks.length > 0 || sidebarTab === 'bookmarks');
-  const selectionPanelStyle = selection
-    ? {
-        top: `${selection.panelTop}px`,
-        ...(typeof selection.panelLeft === 'number' ? { left: `${selection.panelLeft}px` } : {}),
-      }
-    : undefined;
 
   const currentTocEntry = useMemo<ReaderTocEntry | null>(() => {
     if (!activePage || tocEntries.length === 0) {
@@ -598,13 +467,6 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
   useEffect(() => { setVocabHover(null); }, [pageIndex]);
   // Clear hover popup when selection popup opens
   useEffect(() => { if (selection) setVocabHover(null); }, [selection]);
-
-  // Collapse conjugation blocks after lookup result renders
-  useEffect(() => {
-    const container = dictPanelRef.current;
-    if (!container) return;
-    return applyConjugationCollapse(container);
-  }, [lookupResult?.details]);
 
   useEffect(() => {
     return () => {
@@ -761,26 +623,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     void persistBookmarks(nextBookmarks, bookmarks);
   };
 
-  const floatingControls = [
-    ...(canToggleSidebar ? [{
-      id: 'sidebar',
-      label: tocEntries.length > 0 ? 'Outline' : 'Bookmarks',
-      ariaLabel: isSidebarOpen
-        ? (tocEntries.length > 0 ? 'Hide outline sidebar' : 'Hide bookmark sidebar')
-        : (tocEntries.length > 0 ? 'Show outline sidebar' : 'Show bookmark sidebar'),
-      isActive: isSidebarOpen,
-      onClick: togglePrimarySidebar,
-      icon: isSidebarOpen ? <ChevronLeft size={15} /> : <ChevronRight size={15} />,
-    }] : []),
-    {
-      id: 'bookmark',
-      label: activeBookmark ? 'Bookmarked' : 'Bookmark',
-      ariaLabel: activeBookmark ? 'Remove bookmark for current page' : 'Add bookmark for current page',
-      isActive: Boolean(activeBookmark),
-      onClick: toggleCurrentPageBookmark,
-      icon: <Bookmark size={15} fill={activeBookmark ? 'currentColor' : 'none'} />,
-    },
-  ];
+  const floatingControls: never[] = [];
 
   const removeBookmark = (pageNumber: number) => {
     const nextBookmarks = bookmarks.filter((bookmark) => bookmark.pageNumber !== pageNumber);
@@ -794,56 +637,6 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     void persistBookmarks(nextBookmarks, bookmarks);
   };
 
-  const performLookup = async (word: string, mode: 'dictionary' | 'ai' = 'dictionary') => {
-    setIsLookupLoading(true);
-    setLookupError('');
-    setLookupResult(null);
-    setCanUseAiLookup(false);
-    setPendingLookupWord(word);
-
-    try {
-      const response = await fetch('/api/lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ word, language: book.language, mode }),
-      });
-      const payload = await response.json() as LookupResult & { error?: string; code?: string; canUseAi?: boolean };
-      if (!response.ok) {
-        if (payload.code === 'DICTIONARY_NOT_FOUND') {
-          setLookupError(payload.error || 'No local dictionary result found for this word.');
-          setCanUseAiLookup(Boolean(payload.canUseAi));
-          return;
-        }
-        throw new Error(payload.error || 'Lookup failed.');
-      }
-      setLookupResult(payload as LookupResult);
-    } catch (error) {
-      setLookupError(error instanceof Error ? error.message : 'Lookup failed.');
-    } finally {
-      setIsLookupLoading(false);
-    }
-  };
-
-  const performTranslation = async (text: string) => {
-    setIsTranslateLoading(true);
-    setTranslateError('');
-    setTranslationResult(null);
-    try {
-      const response = await fetch('/api/translate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, language: book.language }),
-      });
-      const data = await response.json() as TranslationResult & { error?: string };
-      if (!response.ok) throw new Error(data.error || 'Translation failed.');
-      setTranslationResult(data);
-    } catch (error) {
-      setTranslateError(error instanceof Error ? error.message : 'Translation failed.');
-    } finally {
-      setIsTranslateLoading(false);
-    }
-  };
-
   const handleSelection = () => {
     const domSelection = window.getSelection();
     const rawText = domSelection?.toString() ?? '';
@@ -851,16 +644,11 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
 
     if (!trimmedRaw) {
       setSelection(null);
-      setLookupResult(null);
-      setLookupError('');
       setSentenceSelection(null);
-      setTranslationResult(null);
-      setTranslateError('');
       return;
     }
 
     if (/\s/.test(trimmedRaw)) {
-      // Multi-word → sentence translation
       const range = domSelection?.rangeCount ? domSelection.getRangeAt(0) : null;
       const ancestor = range?.commonAncestorContainer ?? null;
       const pageElement = ancestor instanceof Element
@@ -870,11 +658,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
       if (!pageNumber || !content) return;
 
       setSelection(null);
-      setLookupResult(null);
-      setLookupError('');
       setSentenceSelection({ text: trimmedRaw, pageNumber });
-      setTranslationResult(null);
-      setTranslateError('');
       return;
     }
 
@@ -882,8 +666,6 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     if (!word) return;
 
     setSentenceSelection(null);
-    setTranslationResult(null);
-    setTranslateError('');
 
     const range = domSelection?.rangeCount ? domSelection.getRangeAt(0) : null;
     const ancestor = range?.commonAncestorContainer ?? null;
@@ -912,47 +694,14 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     const contextStart = matchIndex >= 0 ? Math.max(matchIndex - 90, 0) : 0;
     const contextEnd = matchIndex >= 0 ? Math.min(matchIndex + word.length + 90, page.text.length) : Math.min(page.text.length, 180);
 
-    const nextSelection = {
+    setSelection({
       word,
       originalTextWord: word,
       pageNumber,
       context: page.text.slice(contextStart, contextEnd).trim(),
       panelTop: panelPosition.top,
       panelLeft: panelPosition.left,
-    };
-
-    setEditableWord(nextSelection.word);
-    setSelection(nextSelection);
-    void performLookup(word);
-  };
-
-  const saveToLibrary = () => {
-    if (!selection || !lookupResult) {
-      return;
-    }
-
-    onSaveVocab({
-      id: `v_${Date.now()}`,
-      word: lookupResult.word,
-      language: book.language,
-      definition: lookupResult.definition,
-      example: lookupResult.example,
-      exampleTranslation: lookupResult.example_translation,
-      userNote,
-      bookId: book.id,
-      bookTitle: book.title,
-      pageNumber: selection.pageNumber,
-      context: selection.context,
-      lookupSource: lookupResult.source,
-      matchedTerm: lookupResult.matchedTerm,
-      originalWord: selection.originalTextWord.trim() || undefined,
-      savedAt: new Date().toISOString(),
     });
-
-    setSelection(null);
-    setLookupResult(null);
-    setLookupError('');
-    setUserNote('');
   };
 
   const handleVocabHover = useCallback((entry: VocabEntry, rect: DOMRect) => {
@@ -973,21 +722,6 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
   const handleSentenceLeave = useCallback(() => {
     sentenceHoverTimerRef.current = setTimeout(() => setSentenceHover(null), 200);
   }, []);
-
-  const saveTranslation = () => {
-    if (!sentenceSelection || !translationResult) return;
-    onSaveTranslation({
-      id: `t_${Date.now()}`,
-      bookId: book.id,
-      pageNumber: sentenceSelection.pageNumber,
-      text: sentenceSelection.text,
-      translation: translationResult.translation,
-      savedAt: new Date().toISOString(),
-    });
-    setSentenceSelection(null);
-    setTranslationResult(null);
-    setTranslateError('');
-  };
 
   if (isLoadingContent) {
     return (
@@ -1043,6 +777,24 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
             </div>
 
             <div className="flex items-center gap-2 justify-start lg:justify-end">
+              {canToggleSidebar && (
+                <button
+                  onClick={togglePrimarySidebar}
+                  className={`w-9 h-9 rounded-full border border-border flex items-center justify-center transition-colors ${isSidebarOpen ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
+                  aria-label={isSidebarOpen ? (tocEntries.length > 0 ? 'Hide outline sidebar' : 'Hide bookmark sidebar') : (tocEntries.length > 0 ? 'Show outline sidebar' : 'Show bookmark sidebar')}
+                  title={tocEntries.length > 0 ? 'Outline' : 'Bookmarks'}
+                >
+                  {isSidebarOpen ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
+                </button>
+              )}
+              <button
+                onClick={toggleCurrentPageBookmark}
+                className={`w-9 h-9 rounded-full border border-border flex items-center justify-center transition-colors ${activeBookmark ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
+                aria-label={activeBookmark ? 'Remove bookmark for current page' : 'Add bookmark for current page'}
+                title={activeBookmark ? 'Bookmarked' : 'Bookmark'}
+              >
+                <Bookmark size={15} fill={activeBookmark ? 'currentColor' : 'none'} />
+              </button>
               <button
                 onClick={() => updateProgress(pageIndex - 1)}
                 disabled={pageIndex === 0}
@@ -1173,183 +925,33 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
 
       <AnimatePresence>
         {selection && (
-          <motion.div
-            drag
-            dragMomentum={false}
-            initial={{ opacity: 0, x: 28, y: 16 }}
-            animate={{ opacity: 1, x: 0, y: 0 }}
-            exit={{ opacity: 0, x: 28, y: 16 }}
-            style={selectionPanelStyle}
-            className="fixed right-4 z-[200] w-[min(24rem,calc(100vw-1.5rem))] max-h-[min(38rem,calc(100vh-7rem))] md:right-6 lg:right-auto lg:w-[22rem] lg:h-[min(40rem,calc(100vh-8rem))] lg:max-h-none"
-          >
-            <motion.div
-              className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden backdrop-blur cursor-grab active:cursor-grabbing lg:flex lg:h-full lg:flex-col"
-            >
-              <div className="flex items-center justify-between mb-3 gap-3 border-b border-bg px-5 py-4 bg-bg/60">
-                <div className="flex-1 min-w-0 pr-2">
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      ref={editableWordRef}
-                      value={editableWord}
-                      onChange={(e) => setEditableWord(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          const trimmed = editableWord.trim();
-                          if (trimmed && trimmed !== selection.word) {
-                            setSelection((prev) => prev ? { ...prev, word: trimmed } : prev);
-                          }
-                          if (trimmed) {
-                            void performLookup(trimmed);
-                          }
-                        }
-                      }}
-                      className="flex-1 min-w-0 text-xl font-bold font-serif text-accent bg-transparent border-b border-transparent hover:border-accent/40 focus:border-accent focus:outline-none transition-colors leading-tight pb-0.5"
-                      aria-label="Edit word to look up"
-                    />
-                    <button
-                      onClick={() => {
-                        const trimmed = editableWord.trim();
-                        if (trimmed) {
-                          if (trimmed !== selection.word) {
-                            setSelection((prev) => prev ? { ...prev, word: trimmed } : prev);
-                          }
-                          void performLookup(trimmed);
-                        }
-                      }}
-                      disabled={isLookupLoading || !editableWord.trim()}
-                      className="flex-shrink-0 w-7 h-7 rounded-full text-text-muted hover:text-accent hover:bg-accent-light disabled:opacity-30 transition-colors flex items-center justify-center"
-                      aria-label="Look up edited word"
-                      title="Look up this word"
-                    >
-                      <RotateCcw size={13} />
-                    </button>
-                  </div>
-                  <div className="mt-1 flex items-center gap-2 min-w-0">
-                    <p className="min-w-0 text-[10px] font-bold uppercase tracking-[0.16em] text-text-muted">Page {selection.pageNumber} · Drag to reposition</p>
-                    <button
-                      onClick={saveToLibrary}
-                      disabled={!lookupResult || isLookupLoading}
-                      className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-text-muted transition-colors hover:bg-accent-light hover:text-accent disabled:cursor-not-allowed disabled:opacity-30"
-                      aria-label="Save to My Library"
-                      title="Save to My Library"
-                    >
-                      <BookmarkPlus size={13} />
-                    </button>
-                  </div>
-                </div>
-                <button
-                  onClick={() => {
-                    setSelection(null);
-                    setLookupResult(null);
-                    setLookupError('');
-                  }}
-                  className="text-text-muted hover:text-text-primary transition-colors"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              <div className="px-5 py-5 overflow-y-auto max-h-[min(33rem,calc(100vh-12rem))] lg:min-h-0 lg:flex-1 lg:max-h-none">
-                <LookupPanelBody
-                  lookupResult={lookupResult}
-                  isLoading={isLookupLoading}
-                  lookupError={lookupError}
-                  canUseAiLookup={canUseAiLookup}
-                  onUseAiLookup={() => void performLookup(pendingLookupWord || editableWord || selection.word, 'ai')}
-                  dictPanelRef={dictPanelRef}
-                  footer={lookupResult ? (
-                    <div className="relative">
-                      <input
-                        type="text"
-                        placeholder="Add a personal note..."
-                        className="w-full text-xs px-3 py-2 bg-bg border border-border rounded-xl focus:outline-none focus:ring-1 focus:ring-accent/30 transition-all"
-                        value={userNote}
-                        onChange={(event) => setUserNote(event.target.value)}
-                        onKeyDown={(event) => event.key === 'Enter' && saveToLibrary()}
-                      />
-                    </div>
-                  ) : null}
-                />
-              </div>
-            </motion.div>
-          </motion.div>
+          <DictionaryPanel
+            word={selection.word}
+            originalTextWord={selection.originalTextWord}
+            pageNumber={selection.pageNumber}
+            context={selection.context}
+            language={book.language}
+            bookId={book.id}
+            bookTitle={book.title}
+            savedVocab={savedVocab}
+            panelTop={selection.panelTop}
+            panelLeft={selection.panelLeft}
+            onSaveVocab={onSaveVocab}
+            onClose={() => setSelection(null)}
+          />
         )}
       </AnimatePresence>
 
       <AnimatePresence>
         {sentenceSelection && (
-          <motion.div
-            drag
-            dragMomentum={false}
-            initial={{ opacity: 0, x: 28, y: 16 }}
-            animate={{ opacity: 1, x: 0, y: 0 }}
-            exit={{ opacity: 0, x: 28, y: 16 }}
-            className="fixed right-4 top-24 z-[200] w-[min(26rem,calc(100vw-1.5rem))] max-h-[calc(100vh-7rem)] md:right-6"
-          >
-            <motion.div className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden cursor-grab active:cursor-grabbing">
-              <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-bg bg-bg/60">
-                <div className="flex-1 min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted mb-1">
-                    Page {sentenceSelection.pageNumber} · Drag to reposition
-                  </p>
-                  <p className="text-sm text-text-primary leading-snug line-clamp-2">
-                    "{sentenceSelection.text.length > 120 ? sentenceSelection.text.slice(0, 117) + '…' : sentenceSelection.text}"
-                  </p>
-                </div>
-                <button
-                  onClick={() => {
-                    setSentenceSelection(null);
-                    setTranslationResult(null);
-                    setTranslateError('');
-                  }}
-                  className="text-text-muted hover:text-text-primary transition-colors flex-shrink-0 mt-0.5"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              <div className="px-5 py-5 overflow-y-auto max-h-[calc(100vh-14rem)] space-y-4">
-                {isTranslateLoading ? (
-                  <div className="py-8 flex flex-col items-center justify-center text-text-muted gap-2">
-                    <Loader2 size={24} className="animate-spin text-accent" />
-                    <span className="text-[10px] font-bold uppercase tracking-[0.2em]">Translating</span>
-                  </div>
-                ) : translationResult ? (
-                  <>
-                    <div className="bg-bg p-3 rounded-xl border-l-4 border-accent">
-                      <p className="text-sm text-text-primary leading-relaxed">{translationResult.translation}</p>
-                    </div>
-                    <button
-                      onClick={saveTranslation}
-                      className="w-full bg-accent text-white py-2.5 rounded-full text-xs font-bold hover:bg-opacity-90 transition-all flex items-center justify-center gap-2"
-                    >
-                      <BookmarkPlus size={13} />
-                      Save &amp; Highlight Sentence
-                    </button>
-                  </>
-                ) : translateError ? (
-                  <div className="space-y-3">
-                    <div className="py-3 text-center text-xs text-red-500">{translateError}</div>
-                    <button
-                      onClick={() => void performTranslation(sentenceSelection.text)}
-                      className="w-full bg-accent text-white py-2.5 rounded-full text-xs font-bold hover:bg-opacity-90 transition-all"
-                    >
-                      Retry Translation
-                    </button>
-                  </div>
-                ) : (
-                  <div className="py-2">
-                    <button
-                      onClick={() => void performTranslation(sentenceSelection.text)}
-                      className="w-full bg-accent text-white py-3 rounded-full text-sm font-bold hover:bg-opacity-90 transition-all"
-                    >
-                      Translate &amp; Analyze
-                    </button>
-                  </div>
-                )}
-              </div>
-            </motion.div>
-          </motion.div>
+          <TranslationPanel
+            text={sentenceSelection.text}
+            pageNumber={sentenceSelection.pageNumber}
+            language={book.language}
+            bookId={book.id}
+            onSaveTranslation={onSaveTranslation}
+            onClose={() => setSentenceSelection(null)}
+          />
         )}
       </AnimatePresence>
 

@@ -1,0 +1,30 @@
+appId: com.lexiread.app
+productName: LexiRead
+directories:
+  output: release
+
+extraResources:
+  - from: data
+    to: data
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - node_modules/**/*
+
+asarUnpack:
+  - "**/*.node"
+  - "**/pdf-parse/**"
+  - "**/mdict-ts/**"
+
+win:
+  target: nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+
+mac:
+  target: dmg
+
+linux:
+  target: AppImage

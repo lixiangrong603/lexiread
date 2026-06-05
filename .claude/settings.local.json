@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(Get-Process -Name \"node\" -ErrorAction SilentlyContinue)",
+      "Bash(Select-Object Id, ProcessName, StartTime)",
+      "PowerShell(Get-Process -Name \"node\" -ErrorAction SilentlyContinue)",
+      "PowerShell(npm run dev)",
+      "PowerShell(Get-Process -Id 1988)",
+      "Bash(Select-Object -First 30)",
+      "Bash(git remote *)",
+      "Skill(code-review:code-review)",
+      "Skill(code-review:code-review:*)",
+      "Bash(dir \"c:\\\\Users\\\\lenovo\\\\Desktop\\\\lexiread\" /b)",
+      "Bash(dir \"c:\\\\Users\\\\lenovo\\\\Desktop\\\\lexiread\\\\src\" /b)"
+    ]
+  }
+}

@@ -8,6 +8,7 @@ import Bookshelf from './pages/Bookshelf';
 import BookDetail from './pages/BookDetail';
 import TranslationsLibrary from './pages/TranslationsLibrary';
 import VocabLibrary from './pages/VocabLibrary';
+import ReviewSession from './pages/ReviewSession';
 
 export default function App() {
   return (
@@ -23,6 +24,7 @@ export default function App() {
                 <Route path="/books" element={<Bookshelf />} />
                 <Route path="/books/:id" element={<BookDetail />} />
                 <Route path="/vocab" element={<VocabLibrary />} />
+                <Route path="/review" element={<ReviewSession />} />
                 <Route path="/translations" element={<TranslationsLibrary />} />
               </Routes>
             </AnimatePresence>

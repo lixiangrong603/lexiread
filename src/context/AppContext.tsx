@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useReducer, useEffect, useState, ReactNode } from 'react';
-import { Book, VocabEntry, AppStats } from '../types';
+import { Book, VocabEntry, AppStats, ReviewStats } from '../types';
 import { storage } from '../utils/storage';
 
 interface AppState {
@@ -13,12 +13,15 @@ type Action =
   | { type: 'ADD_BOOK'; payload: Book }
   | { type: 'UPDATE_BOOK'; payload: Book }
   | { type: 'ADD_VOCAB'; payload: VocabEntry }
-  | { type: 'DELETE_VOCAB'; payload: string };
+  | { type: 'DELETE_VOCAB'; payload: string }
+  | { type: 'SET_REVIEW_STATS'; payload: ReviewStats };
 
 const AppContext = createContext<{
   state: AppState;
   dispatch: React.Dispatch<Action>;
   getStats: () => AppStats;
+  reviewStats: ReviewStats | null;
+  refreshReviewStats: () => Promise<void>;
 } | undefined>(undefined);
 
 const appReducer = (state: AppState, action: Action): AppState => {
@@ -38,6 +41,8 @@ const appReducer = (state: AppState, action: Action): AppState => {
       return { ...state, vocab: [action.payload, ...state.vocab] };
     case 'DELETE_VOCAB':
       return { ...state, vocab: state.vocab.filter(v => v.id !== action.payload) };
+    case 'SET_REVIEW_STATS':
+      return state; // reviewStats is managed separately, this action is a no-op at reducer level
     default:
       return state;
   }
@@ -49,6 +54,19 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     vocab: []
   });
   const [hasHydrated, setHasHydrated] = useState(false);
+  const [reviewStats, setReviewStats] = useState<ReviewStats | null>(null);
+
+  const refreshReviewStats = async () => {
+    try {
+      const res = await fetch('/api/review/stats');
+      if (res.ok) {
+        const stats = await res.json() as ReviewStats;
+        setReviewStats(stats);
+      }
+    } catch {
+      // Silently fail — review stats are non-critical
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -109,6 +127,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
 
     void hydrateState();
+    void refreshReviewStats();
 
     return () => {
       cancelled = true;
@@ -151,7 +170,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   return (
-    <AppContext.Provider value={{ state, dispatch, getStats }}>
+    <AppContext.Provider value={{ state, dispatch, getStats, reviewStats, refreshReviewStats }}>
       {children}
     </AppContext.Provider>
   );

@@ -2,79 +2,106 @@ import { mkdir, readFile, rm, writeFile } from 'fs/promises';
 import path from 'path';
 import type { ParsedBookContent, ReaderBookmark } from '../src/types';
 
+export class BookStorageManager {
+  private dirsEnsured = false;
+
+  constructor(
+    private uploadsDir: string,
+    private parsedDir: string,
+  ) {}
+
+  getStoredOriginalFilePath(bookId: string, extension: string) {
+    return path.join(this.uploadsDir, `${bookId}${extension}`);
+  }
+
+  async resolveStoredOriginalFilePath(bookId: string) {
+    const pdfPath = this.getStoredOriginalFilePath(bookId, '.pdf');
+    const epubPath = this.getStoredOriginalFilePath(bookId, '.epub');
+
+    const [pdfResult, epubResult] = await Promise.allSettled([
+      readFile(pdfPath),
+      readFile(epubPath),
+    ]);
+
+    if (pdfResult.status === 'fulfilled') return pdfPath;
+    if (epubResult.status === 'fulfilled') return epubPath;
+    return null;
+  }
+
+  getParsedContentPath(bookId: string) {
+    return path.join(this.parsedDir, `${bookId}.json`);
+  }
+
+  async persistOriginalFile(bookId: string, extension: string, buffer: Buffer) {
+    await this.ensureStorageDirs();
+    const filePath = this.getStoredOriginalFilePath(bookId, extension);
+    await writeFile(filePath, buffer);
+    return filePath;
+  }
+
+  async persistParsedContent(content: ParsedBookContent) {
+    await this.ensureStorageDirs();
+    const filePath = this.getParsedContentPath(content.id);
+    await writeFile(filePath, JSON.stringify(content));
+    return filePath;
+  }
+
+  async readParsedContent(bookId: string): Promise<ParsedBookContent> {
+    const filePath = this.getParsedContentPath(bookId);
+    const content = await readFile(filePath, 'utf8');
+    return JSON.parse(content) as ParsedBookContent;
+  }
+
+  async updateStoredBookmarks(bookId: string, bookmarks: ReaderBookmark[]) {
+    await this.ensureStorageDirs();
+    const content = await this.readParsedContent(bookId);
+    const nextContent: ParsedBookContent = {
+      ...content,
+      bookmarks,
+    };
+    await writeFile(this.getParsedContentPath(bookId), JSON.stringify(nextContent));
+    return nextContent;
+  }
+
+  async deleteStoredBook(bookId: string) {
+    await this.ensureStorageDirs();
+    await Promise.allSettled([
+      rm(this.getParsedContentPath(bookId), { force: true }),
+      rm(path.join(this.uploadsDir, `${bookId}.pdf`), { force: true }),
+      rm(path.join(this.uploadsDir, `${bookId}.epub`), { force: true }),
+    ]);
+  }
+
+  private async ensureStorageDirs() {
+    if (this.dirsEnsured) return;
+    await Promise.all([
+      mkdir(this.uploadsDir, { recursive: true }),
+      mkdir(this.parsedDir, { recursive: true }),
+    ]);
+    this.dirsEnsured = true;
+  }
+}
+
+// Backward-compatible default instance
 const STORAGE_ROOT = path.join(process.cwd(), 'storage');
-const UPLOADS_DIR = path.join(STORAGE_ROOT, 'uploads');
-const PARSED_DIR = path.join(STORAGE_ROOT, 'parsed');
+const defaultStorage = new BookStorageManager(
+  path.join(STORAGE_ROOT, 'uploads'),
+  path.join(STORAGE_ROOT, 'parsed'),
+);
 
-let dirsEnsured = false;
-
-async function ensureStorageDirs() {
-  if (dirsEnsured) return;
-  await Promise.all([
-    mkdir(UPLOADS_DIR, { recursive: true }),
-    mkdir(PARSED_DIR, { recursive: true }),
-  ]);
-  dirsEnsured = true;
-}
-
-export function getStoredOriginalFilePath(bookId: string, extension: string) {
-  return path.join(UPLOADS_DIR, `${bookId}${extension}`);
-}
-
-export async function resolveStoredOriginalFilePath(bookId: string) {
-  const pdfPath = getStoredOriginalFilePath(bookId, '.pdf');
-  const epubPath = getStoredOriginalFilePath(bookId, '.epub');
-
-  const [pdfResult, epubResult] = await Promise.allSettled([
-    readFile(pdfPath),
-    readFile(epubPath),
-  ]);
-
-  if (pdfResult.status === 'fulfilled') return pdfPath;
-  if (epubResult.status === 'fulfilled') return epubPath;
-  return null;
-}
-
-function getParsedContentPath(bookId: string) {
-  return path.join(PARSED_DIR, `${bookId}.json`);
-}
-
-export async function persistOriginalFile(bookId: string, extension: string, buffer: Buffer) {
-  await ensureStorageDirs();
-  const filePath = getStoredOriginalFilePath(bookId, extension);
-  await writeFile(filePath, buffer);
-  return filePath;
-}
-
-export async function persistParsedContent(content: ParsedBookContent) {
-  await ensureStorageDirs();
-  const filePath = getParsedContentPath(content.id);
-  await writeFile(filePath, JSON.stringify(content));
-  return filePath;
-}
-
-export async function readParsedContent(bookId: string): Promise<ParsedBookContent> {
-  const filePath = getParsedContentPath(bookId);
-  const content = await readFile(filePath, 'utf8');
-  return JSON.parse(content) as ParsedBookContent;
-}
-
-export async function updateStoredBookmarks(bookId: string, bookmarks: ReaderBookmark[]) {
-  await ensureStorageDirs();
-  const content = await readParsedContent(bookId);
-  const nextContent: ParsedBookContent = {
-    ...content,
-    bookmarks,
-  };
-  await writeFile(getParsedContentPath(bookId), JSON.stringify(nextContent));
-  return nextContent;
-}
-
-export async function deleteStoredBook(bookId: string) {
-  await ensureStorageDirs();
-  await Promise.allSettled([
-    rm(getParsedContentPath(bookId), { force: true }),
-    rm(path.join(UPLOADS_DIR, `${bookId}.pdf`), { force: true }),
-    rm(path.join(UPLOADS_DIR, `${bookId}.epub`), { force: true }),
-  ]);
-}
+export const getStoredOriginalFilePath = (bookId: string, extension: string) =>
+  defaultStorage.getStoredOriginalFilePath(bookId, extension);
+export const resolveStoredOriginalFilePath = (bookId: string) =>
+  defaultStorage.resolveStoredOriginalFilePath(bookId);
+export const getParsedContentPath = (bookId: string) =>
+  defaultStorage.getParsedContentPath(bookId);
+export const persistOriginalFile = (bookId: string, extension: string, buffer: Buffer) =>
+  defaultStorage.persistOriginalFile(bookId, extension, buffer);
+export const persistParsedContent = (content: ParsedBookContent) =>
+  defaultStorage.persistParsedContent(content);
+export const readParsedContent = (bookId: string) =>
+  defaultStorage.readParsedContent(bookId);
+export const updateStoredBookmarks = (bookId: string, bookmarks: ReaderBookmark[]) =>
+  defaultStorage.updateStoredBookmarks(bookId, bookmarks);
+export const deleteStoredBook = (bookId: string) =>
+  defaultStorage.deleteStoredBook(bookId);

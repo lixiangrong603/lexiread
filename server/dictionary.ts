@@ -5,18 +5,25 @@ import type { LookupResult } from '../src/types';
 import { deconjugate } from './verbIndex';
 import { normalizeFrench, normalizeFrenchCompact } from './frenchUtils';
 
-const MD_PATH = path.join(process.cwd(), 'data', '新法汉.mdx');
 const CJK_PATTERN = /[㐀-鿿]/;
 const PART_OF_SPEECH_PATTERN = /^(?:v\.[a-z.\s,-]*|n\.[a-z.\s,-]*|adj\.|adv\.|pron\.|pr[ée]p\.|conj\.|interj\.|loc\.)/i;
 const CONJUGATION_NOISE_PATTERN = /动词变位|提示：|变位方法：|^(?:INDICATIF|SUBJONCTIF|CONDITIONNEL|IMP[ÉE]RATIF|INFINITIF|PARTICIPE)\b/i;
 const NUMBERED_SENSE_PATTERN = /^(?:\d+|[①②③④⑤⑥⑦⑧⑨⑩])\s*/;
 
-let mdictInstance: any = null;
-
 interface DictionaryMatch {
   word: string;
   offset: number;
   size?: number;
+}
+
+interface ScoredDictionaryMatch {
+  candidate: DictionaryMatch;
+  score: number;
+}
+
+interface DictionaryLookupHit {
+  result: LookupResult;
+  score: number;
 }
 
 function extractEntryText(html: string) {
@@ -46,7 +53,18 @@ function summarizeEntry(entryText: string) {
     .filter(Boolean);
 
   const partOfSpeechIndex = lines.findIndex((line) => PART_OF_SPEECH_PATTERN.test(line));
-  const candidateLines = (partOfSpeechIndex >= 0 ? lines.slice(partOfSpeechIndex + 1) : lines)
+
+  // Include the POS line itself (stripping the POS prefix) plus lines after it
+  const rawCandidateLines: string[] = [];
+  if (partOfSpeechIndex >= 0) {
+    const posLine = lines[partOfSpeechIndex].replace(PART_OF_SPEECH_PATTERN, '').trim();
+    if (posLine) rawCandidateLines.push(posLine);
+    rawCandidateLines.push(...lines.slice(partOfSpeechIndex + 1));
+  } else {
+    rawCandidateLines.push(...lines);
+  }
+
+  const candidateLines = rawCandidateLines
     .filter((line) => !CONJUGATION_NOISE_PATTERN.test(line));
 
   const normalizeMeaningLine = (line: string) => line
@@ -73,10 +91,7 @@ function summarizeEntry(entryText: string) {
 }
 
 function isDictionaryMatch(input: unknown): input is DictionaryMatch {
-  if (!input || typeof input !== 'object') {
-    return false;
-  }
-
+  if (!input || typeof input !== 'object') return false;
   const candidate = input as Partial<DictionaryMatch>;
   return typeof candidate.word === 'string' && typeof candidate.offset === 'number';
 }
@@ -90,17 +105,9 @@ function scoreDictionaryMatch(candidate: DictionaryMatch, originalWord: string, 
   const compactNormalizedWord = normalizeFrenchCompact(originalWord);
   let score = 0;
 
-  if (normalizedCandidate === normalizedWord) {
-    score += 100;
-  }
-
-  if (compactNormalizedCandidate === compactNormalizedWord) {
-    score += 90;
-  }
-
-  if (rawCandidateLower === originalWordLower) {
-    score += 60;
-  }
+  if (normalizedCandidate === normalizedWord) score += 100;
+  if (compactNormalizedCandidate === compactNormalizedWord) score += 90;
+  if (rawCandidateLower === originalWordLower) score += 60;
 
   if (score === 0 && normalizedWord.length >= 5 && normalizedCandidate.startsWith(normalizedWord)) {
     score += Math.max(10, 30 - (normalizedCandidate.length - normalizedWord.length) * 3);
@@ -110,15 +117,208 @@ function scoreDictionaryMatch(candidate: DictionaryMatch, originalWord: string, 
     score += 20;
   }
 
-  if (score > 0 && rawCandidate !== normalizedCandidate) {
-    score += 4;
-  }
-
-  if (/[(),;]/.test(rawCandidate)) {
-    score -= 3;
-  }
+  if (score > 0 && rawCandidate !== normalizedCandidate) score += 4;
+  if (/[(),;]/.test(rawCandidate)) score -= 3;
 
   return score;
+}
+
+function dedupeLookupTerms(terms: string[], originalWord: string) {
+  const seen = new Set<string>();
+  const originalNormalized = normalizeFrench(originalWord);
+  const result: string[] = [];
+
+  for (const term of terms) {
+    const cleaned = term.trim();
+    if (!cleaned) continue;
+    const normalized = normalizeFrench(cleaned);
+    if (!normalized || normalized === originalNormalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    result.push(cleaned);
+  }
+
+  return result;
+}
+
+function generateFrenchLemmaCandidates(word: string) {
+  const base = word.trim().toLowerCase();
+  if (!base) return [];
+
+  const singularForms = new Set<string>([base]);
+  if (base.endsWith('es') && base.length > 4) singularForms.add(base.slice(0, -1));
+  if (base.endsWith('s') && base.length > 3) singularForms.add(base.slice(0, -1));
+
+  const variants = new Set<string>();
+  const addVariant = (value: string) => {
+    const cleaned = value.trim();
+    if (cleaned) variants.add(cleaned);
+  };
+
+  for (const singular of singularForms) {
+    addVariant(singular);
+
+    if (singular.endsWith('ante') || singular.endsWith('ente')) addVariant(singular.slice(0, -1));
+    if (singular.endsWith('euse')) addVariant(`${singular.slice(0, -4)}eux`);
+    if (singular.endsWith('trice')) addVariant(`${singular.slice(0, -5)}teur`);
+    if (singular.endsWith('ive')) addVariant(`${singular.slice(0, -3)}if`);
+    if (singular.endsWith('elle')) addVariant(`${singular.slice(0, -2)}`);
+    if (singular.endsWith('enne')) addVariant(`${singular.slice(0, -2)}`);
+    if (singular.endsWith('onne')) addVariant(`${singular.slice(0, -2)}`);
+    if (singular.endsWith('tte')) addVariant(`${singular.slice(0, -2)}`);
+    if (singular.endsWith('ère')) addVariant(`${singular.slice(0, -1)}`);
+    if (singular.endsWith('ve')) addVariant(`${singular.slice(0, -2)}f`);
+    if (singular.endsWith('ée') || singular.endsWith('ie') || singular.endsWith('ue')) addVariant(singular.slice(0, -1));
+    if (singular.endsWith('e') && singular.length > 4) addVariant(singular.slice(0, -1));
+  }
+
+  return dedupeLookupTerms([...variants], word);
+}
+
+export class DictionaryService {
+  private mdictInstance: any = null;
+  private static readonly DIRECT_MATCH_SCORE_THRESHOLD = 40;
+
+  constructor(
+    private mdxPath: string,
+    private language: 'EN' | 'FR' = 'FR'
+  ) {}
+
+  async lookup(word: string): Promise<LookupResult | null> {
+    const normalizedWord = normalizeFrench(word);
+    if (!normalizedWord) return null;
+
+    const mdict = await this.getMdict();
+
+    try {
+      const direct = await this.lookupWordDirectly(word, normalizedWord, mdict);
+      if (direct && (
+        this.language !== 'FR' || direct.score >= DictionaryService.DIRECT_MATCH_SCORE_THRESHOLD
+      )) {
+        return direct.result;
+      }
+
+      if (this.language === 'FR') {
+        for (const candidate of generateFrenchLemmaCandidates(word)) {
+          const candidateNorm = normalizeFrench(candidate);
+          const lemmaResult = await this.lookupWordDirectly(candidate, candidateNorm, mdict);
+          if (lemmaResult) {
+            return { ...lemmaResult.result, word };
+          }
+        }
+      }
+
+      if (this.language === 'FR') {
+        const infinitives = await deconjugate(word);
+        for (const infinitive of infinitives.slice(0, 5)) {
+          const infNorm = normalizeFrench(infinitive);
+          if (infNorm === normalizedWord) continue;
+          const verbResult = await this.lookupWordDirectly(infinitive, infNorm, mdict);
+          if (verbResult) {
+            return { ...verbResult.result, word };
+          }
+        }
+      }
+
+      return direct?.result ?? null;
+    } catch (err) {
+      console.error('MDX Lookup error:', err);
+      return null;
+    }
+  }
+
+  private async getMdict() {
+    if (!this.mdictInstance) {
+      // @ts-ignore
+      this.mdictInstance = new Mdict(this.mdxPath);
+      let attempts = 0;
+      while (!this.mdictInstance.adaptKey && attempts < 50) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        attempts++;
+      }
+      if (!this.mdictInstance.adaptKey) {
+        console.error('MDX Dictionary failed to initialize adaptKey after timeout');
+      }
+    }
+    return this.mdictInstance;
+  }
+
+  private async lookupWordDirectly(
+    word: string,
+    normalizedWord: string,
+    mdict: any
+  ): Promise<DictionaryLookupHit | null> {
+    try {
+      const [listOriginal, listNormalized] = await Promise.all([
+        word !== normalizedWord ? mdict.getWordList(word) : Promise.resolve([]),
+        mdict.getWordList(normalizedWord),
+      ]);
+
+      const seenOffsets = new Set<number>();
+      const mergedList: unknown[] = [];
+      for (const item of [...(listOriginal || []), ...(listNormalized || [])]) {
+        if (isDictionaryMatch(item)) {
+          if (!seenOffsets.has(item.offset)) {
+            seenOffsets.add(item.offset);
+            mergedList.push(item);
+          }
+        } else {
+          mergedList.push(item);
+        }
+      }
+
+      const matched = findBestDictionaryMatch(mergedList, word, normalizedWord);
+      if (!matched) return null;
+
+      const resolvedEntry = await this.resolveDefinitionEntry(mdict, matched.candidate, word, normalizedWord);
+      if (!resolvedEntry) return null;
+
+      const text = extractEntryText(resolvedEntry.html);
+      return {
+        score: matched.score,
+        result: {
+          word,
+          definition: summarizeEntry(text),
+          example: '',
+          example_translation: '',
+          source: 'dictionary',
+          details: resolvedEntry.html,
+          matchedTerm: resolvedEntry.candidate.word,
+        },
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async resolveDefinitionEntry(
+    mdict: any,
+    candidate: DictionaryMatch,
+    originalWord: string,
+    normalizedWord: string,
+    visitedOffsets = new Set<number>()
+  ): Promise<{ candidate: DictionaryMatch; html: string } | null> {
+    if (visitedOffsets.has(candidate.offset)) return null;
+    visitedOffsets.add(candidate.offset);
+
+    const definition = await mdict.getDefinition(candidate.offset);
+    if (!definition) return null;
+
+    if (typeof definition === 'string') {
+      return { candidate, html: definition };
+    }
+
+    if (Array.isArray(definition)) {
+      const redirectedCandidate = findBestDictionaryMatch(definition, originalWord, normalizedWord, visitedOffsets);
+      if (!redirectedCandidate) return null;
+      return this.resolveDefinitionEntry(mdict, redirectedCandidate.candidate, originalWord, normalizedWord, visitedOffsets);
+    }
+
+    if (isDictionaryMatch(definition)) {
+      return this.resolveDefinitionEntry(mdict, definition, originalWord, normalizedWord, visitedOffsets);
+    }
+
+    return null;
+  }
 }
 
 function findBestDictionaryMatch(
@@ -126,7 +326,7 @@ function findBestDictionaryMatch(
   originalWord: string,
   normalizedWord: string,
   ignoredOffsets = new Set<number>()
-) {
+): ScoredDictionaryMatch | null {
   const rankedMatches = candidates
     .filter(isDictionaryMatch)
     .filter((candidate) => !ignoredOffsets.has(candidate.offset))
@@ -137,132 +337,66 @@ function findBestDictionaryMatch(
     .filter((item) => item.score > 0)
     .sort((left, right) => right.score - left.score || left.candidate.word.length - right.candidate.word.length);
 
-  return rankedMatches[0]?.candidate ?? null;
+  return rankedMatches[0] ?? null;
 }
 
-async function resolveDefinitionEntry(
-  mdict: any,
-  candidate: DictionaryMatch,
-  originalWord: string,
-  normalizedWord: string,
-  visitedOffsets = new Set<number>()
-): Promise<{ candidate: DictionaryMatch; html: string } | null> {
-  if (visitedOffsets.has(candidate.offset)) {
-    return null;
-  }
+import type { DictionaryConfig } from '../electron/paths-types';
 
-  visitedOffsets.add(candidate.offset);
-
-  const definition = await mdict.getDefinition(candidate.offset);
-  if (!definition) {
-    return null;
-  }
-
-  if (typeof definition === 'string') {
-    return { candidate, html: definition };
-  }
-
-  if (Array.isArray(definition)) {
-    const redirectedCandidate = findBestDictionaryMatch(definition, originalWord, normalizedWord, visitedOffsets);
-    if (!redirectedCandidate) {
-      return null;
-    }
-    return resolveDefinitionEntry(mdict, redirectedCandidate, originalWord, normalizedWord, visitedOffsets);
-  }
-
-  if (isDictionaryMatch(definition)) {
-    return resolveDefinitionEntry(mdict, definition, originalWord, normalizedWord, visitedOffsets);
-  }
-
-  return null;
+export interface DictionaryMeta {
+  id: string;
+  name: string;
+  language: 'EN' | 'FR';
 }
 
-async function getMdict() {
-  if (!mdictInstance) {
-    // @ts-ignore
-    mdictInstance = new Mdict(MD_PATH);
-    let attempts = 0;
-    while (!mdictInstance.adaptKey && attempts < 50) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-      attempts++;
-    }
-    if (!mdictInstance.adaptKey) {
-      console.error('MDX Dictionary failed to initialize adaptKey after timeout');
+export class DictionaryRegistry {
+  private services = new Map<string, { service: DictionaryService; config: DictionaryConfig }>();
+
+  constructor(configs: DictionaryConfig[]) {
+    for (const config of configs) {
+      this.services.set(config.id, {
+        service: new DictionaryService(config.mdxPath, config.language),
+        config,
+      });
     }
   }
-  return mdictInstance;
-}
 
-export async function lookupFrenchDictionary(word: string): Promise<LookupResult | null> {
-  const normalizedWord = normalizeFrench(word);
-  if (!normalizedWord) {
-    return null;
-  }
-
-  const mdict = await getMdict();
-
-  try {
-    const direct = await lookupWordDirectly(word, normalizedWord, mdict);
-    if (direct) return direct;
-
-    const infinitives = await deconjugate(word);
-    for (const infinitive of infinitives.slice(0, 5)) {
-      const infNorm = normalizeFrench(infinitive);
-      if (infNorm === normalizedWord) continue;
-      const verbResult = await lookupWordDirectly(infinitive, infNorm, mdict);
-      if (verbResult) {
-        return { ...verbResult, word };
+  list(language?: 'EN' | 'FR'): DictionaryMeta[] {
+    const result: DictionaryMeta[] = [];
+    for (const [id, { config }] of this.services) {
+      if (!language || config.language === language) {
+        result.push({ id, name: config.name, language: config.language });
       }
     }
-
-    return null;
-  } catch (err) {
-    console.error('MDX Lookup error:', err);
-    return null;
+    return result;
   }
-}
 
-async function lookupWordDirectly(
-  word: string,
-  normalizedWord: string,
-  mdict: any
-): Promise<LookupResult | null> {
-  try {
-    const [listOriginal, listNormalized] = await Promise.all([
-      word !== normalizedWord ? mdict.getWordList(word) : Promise.resolve([]),
-      mdict.getWordList(normalizedWord),
-    ]);
+  async lookup(word: string, dictionaryId: string): Promise<LookupResult | null> {
+    const entry = this.services.get(dictionaryId);
+    if (!entry) return null;
+    return entry.service.lookup(word);
+  }
 
-    const seenOffsets = new Set<number>();
-    const mergedList: unknown[] = [];
-    for (const item of [...(listOriginal || []), ...(listNormalized || [])]) {
-      if (isDictionaryMatch(item)) {
-        if (!seenOffsets.has(item.offset)) {
-          seenOffsets.add(item.offset);
-          mergedList.push(item);
-        }
-      } else {
-        mergedList.push(item);
-      }
+  async lookupAll(word: string, language: 'EN' | 'FR'): Promise<Map<string, LookupResult | null>> {
+    const results = new Map<string, LookupResult | null>();
+    const dicts = this.list(language);
+    for (const dict of dicts) {
+      results.set(dict.id, await this.lookup(word, dict.id));
     }
+    return results;
+  }
 
-    const matched = findBestDictionaryMatch(mergedList, word, normalizedWord);
-    if (!matched) return null;
+  getDictionary(dictionaryId: string): DictionaryMeta | undefined {
+    const entry = this.services.get(dictionaryId);
+    if (!entry) return undefined;
+    return { id: entry.config.id, name: entry.config.name, language: entry.config.language };
+  }
 
-    const resolvedEntry = await resolveDefinitionEntry(mdict, matched, word, normalizedWord);
-    if (!resolvedEntry) return null;
-
-    const text = extractEntryText(resolvedEntry.html);
-    return {
-      word,
-      definition: summarizeEntry(text),
-      example: '',
-      example_translation: '',
-      source: 'dictionary',
-      details: resolvedEntry.html,
-      matchedTerm: resolvedEntry.candidate.word,
-    };
-  } catch {
-    return null;
+  getDefaultId(language: 'EN' | 'FR'): string | undefined {
+    return this.list(language)[0]?.id;
   }
 }
+
+// Backward-compatible default instance
+const defaultMdPath = path.join(process.cwd(), 'data', '新法汉.mdx');
+const defaultDictionary = new DictionaryService(defaultMdPath, 'FR');
+export const lookupFrenchDictionary = (word: string) => defaultDictionary.lookup(word);

@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { Home, Library, BookMarked, Languages, Settings, X, Eye, EyeOff, Moon, Sun } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useTheme } from '../../context/ThemeContext';
+import { useApp } from '../../context/AppContext';
 
 function SettingsModal({ onClose }: { onClose: () => void }) {
   const [hasKey, setHasKey] = useState(false);
@@ -108,6 +109,7 @@ export const Navbar = () => {
   const location = useLocation();
   const [showSettings, setShowSettings] = useState(false);
   const { isDark, toggleTheme } = useTheme();
+  const { reviewStats } = useApp();
 
   const navItems = [
     { name: 'Dashboard', path: '/', icon: Home },
@@ -132,11 +134,16 @@ export const Navbar = () => {
               key={item.path}
               to={item.path}
               className={clsx(
-                "flex flex-col md:flex-row items-center gap-1 p-2 rounded-xl transition-all duration-200",
+                "relative flex flex-col md:flex-row items-center gap-1 p-2 rounded-xl transition-all duration-200",
                 isActive ? "text-accent bg-accent-light" : "text-text-muted hover:text-text-secondary hover:bg-bg"
               )}
             >
               <Icon size={24} />
+              {item.name === 'Vocabulary' && reviewStats && reviewStats.todayDue > 0 && (
+                <span className="absolute top-0 right-0 md:top-0.5 md:right-1 bg-red-500 text-white text-[9px] font-bold rounded-full min-w-[16px] h-4 flex items-center justify-center px-1 leading-none">
+                  {reviewStats.todayDue}
+                </span>
+              )}
               <span className="text-[10px] md:hidden font-medium">{item.name}</span>
             </Link>
           );

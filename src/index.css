@@ -563,6 +563,258 @@ html.dark {
     display: block;
   }
 
+  .dict-html idx\:entry {
+    display: none;
+  }
+
+  .dict-html--lerobert-dixel {
+    font-family: Georgia, "Times New Roman", "STSong", "Songti SC", serif;
+    font-size: 0.96rem;
+    line-height: 1.72;
+  }
+
+  .dict-html--lerobert-dixel img,
+  .dict-html--lerobert-dixel div[align="center"] {
+    display: none !important;
+  }
+
+  .dict-html--lerobert-dixel > div:first-child > b:first-of-type,
+  .dict-html--lerobert-dixel > div:first-child > b:first-of-type small {
+    font-size: 1.7rem;
+    font-weight: 700;
+    line-height: 1.1;
+    color: var(--color-accent);
+    letter-spacing: 0.01em;
+  }
+
+  .dict-html--lerobert-dixel > div:first-child > b:first-of-type small {
+    font-size: inherit;
+  }
+
+  .dict-html--lerobert-dixel > div:first-child > b:nth-of-type(2) {
+    display: inline-block;
+    margin-left: 0.45rem;
+    font-family: var(--font-sans);
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-text-secondary);
+  }
+
+  .dict-html--lerobert-dixel > div:first-child > span:first-of-type,
+  .dict-html--lerobert-dixel font[color="#555555"] {
+    display: block;
+    margin-top: 0.55rem;
+    color: var(--color-text-secondary);
+    font-size: 0.9em;
+    line-height: 1.65;
+  }
+
+  .dict-html--lerobert-dixel > div:first-child > div:not([align="center"]) {
+    position: relative;
+    margin-top: 0.95rem;
+    padding-left: 1rem;
+    border-left: 3px solid color-mix(in srgb, var(--color-accent-light) 76%, var(--color-surface) 24%);
+  }
+
+  .dict-html--lerobert-dixel > div:first-child > div:not([align="center"])::before {
+    content: "•";
+    position: absolute;
+    left: -0.02rem;
+    top: 0.02rem;
+    color: var(--color-accent);
+    font-size: 1.05rem;
+    line-height: 1;
+  }
+
+  .dict-html--lerobert-dixel a[href^="entry://"] {
+    color: color-mix(in srgb, var(--color-accent) 78%, var(--color-text-primary) 22%);
+    font-weight: 700;
+    text-decoration: none;
+    border-bottom: 1px dotted color-mix(in srgb, var(--color-accent) 42%, transparent);
+    padding: 0;
+  }
+
+  .dict-html--lerobert-dixel i {
+    color: color-mix(in srgb, var(--color-text-primary) 88%, var(--color-text-secondary) 12%);
+  }
+
+  .dict-html--lerobert-dixel font[size="1"] {
+    font-size: 0.78em;
+  }
+
+  .dict-html--lerobert-dixel font[size="2"] {
+    font-size: 0.92em;
+    color: var(--color-text-secondary);
+  }
+
+  .dict-html--yinghan-dacidian {
+    font-family: Georgia, "Times New Roman", "Microsoft Yahei", "PingFang SC", serif;
+    font-size: 0.95rem;
+    line-height: 1.72;
+  }
+
+  .dict-html--yinghan-dacidian #topAnchor,
+  .dict-html--yinghan-dacidian a[href^="#"] {
+    display: none !important;
+  }
+
+  .dict-html--yinghan-dacidian a[href^="entry://"] {
+    color: color-mix(in srgb, var(--color-accent) 80%, var(--color-text-primary) 20%);
+    text-decoration: none;
+    border-bottom: 1px dotted color-mix(in srgb, var(--color-accent) 40%, transparent);
+    padding: 0;
+  }
+
+  .dict-html--yinghan-dacidian .hg {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.35rem 0.55rem;
+    margin-bottom: 0.9rem;
+    padding-bottom: 0.7rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--color-border) 78%, transparent);
+  }
+
+  .dict-html--yinghan-dacidian .hw,
+  .dict-html--yinghan-dacidian .name {
+    font-size: 1.45rem;
+    font-weight: 700;
+    color: var(--color-accent);
+    line-height: 1.15;
+    padding-right: 0;
+  }
+
+  .dict-html--yinghan-dacidian .syllabified {
+    display: inline-block;
+    margin-left: 0.4rem;
+    font-size: 0.72em;
+    font-weight: 400;
+    color: var(--color-text-muted);
+  }
+
+  .dict-html--yinghan-dacidian .pr {
+    padding: 0;
+    color: var(--color-text-secondary);
+    font-family: "Times New Roman", Georgia, serif;
+    font-size: 1rem;
+  }
+
+  .dict-html--yinghan-dacidian .pr::before,
+  .dict-html--yinghan-dacidian .pr::after {
+    color: var(--color-text-muted);
+  }
+
+  .dict-html--yinghan-dacidian .sg,
+  .dict-html--yinghan-dacidian .se1 {
+    display: block;
+  }
+
+  .dict-html--yinghan-dacidian .se1 {
+    counter-reset: dict-sense;
+  }
+
+  .dict-html--yinghan-dacidian .posg {
+    margin-bottom: 0.2rem;
+  }
+
+  .dict-html--yinghan-dacidian .pos,
+  .dict-html--yinghan-dacidian .tag3 {
+    display: inline-flex;
+    align-items: center;
+    min-height: 1.45rem;
+    padding: 0.08rem 0.55rem;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--color-accent-light) 76%, var(--color-surface) 24%);
+    color: color-mix(in srgb, var(--color-accent) 80%, var(--color-text-primary) 20%) !important;
+    font-family: var(--font-sans);
+    font-size: 0.72rem;
+    font-style: normal;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    text-decoration: none;
+  }
+
+  .dict-html--yinghan-dacidian .se2 {
+    position: relative;
+    display: block;
+    margin-top: 0.9rem;
+    padding-left: 1.75rem;
+    list-style: none;
+  }
+
+  .dict-html--yinghan-dacidian .se2::before {
+    counter-increment: dict-sense;
+    content: counter(dict-sense);
+    position: absolute;
+    left: 0;
+    top: 0.02rem;
+    width: 1.15rem;
+    color: var(--color-text-muted);
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    font-weight: 700;
+    line-height: 1.5;
+    text-align: center;
+  }
+
+  .dict-html--yinghan-dacidian .df {
+    display: block;
+    font-size: 1.02em;
+    font-weight: 600;
+    color: var(--color-text-primary);
+  }
+
+  .dict-html--yinghan-dacidian .eg {
+    display: block;
+    margin-top: 0.45rem;
+    padding-left: 0.8rem;
+    border-left: 2px solid color-mix(in srgb, var(--color-accent-light) 76%, var(--color-surface) 24%);
+    color: var(--color-text-secondary);
+    line-height: 1.65;
+  }
+
+  .dict-html--yinghan-dacidian .ex,
+  .dict-html--yinghan-dacidian span.ex {
+    display: block;
+    margin-bottom: 0.14rem;
+    color: color-mix(in srgb, var(--color-accent) 78%, var(--color-text-primary) 22%);
+    font-style: italic;
+  }
+
+  .dict-html--yinghan-dacidian .etym {
+    margin-top: 1rem;
+    border-radius: 0.8rem;
+    background: color-mix(in srgb, var(--color-bg) 68%, var(--color-surface) 32%);
+    padding: 0.7rem 0.85rem;
+    font-size: 0.88em;
+    color: var(--color-text-secondary);
+  }
+
+  .dict-html--yinghan-dacidian .etym::before {
+    content: "Etymology";
+    display: block;
+    margin-bottom: 0.25rem;
+    color: var(--color-text-muted);
+    font-family: var(--font-sans);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .dict-html--yinghan-dacidian .sj,
+  .dict-html--yinghan-dacidian .gg,
+  .dict-html--yinghan-dacidian .reg,
+  .dict-html--yinghan-dacidian .lg,
+  .dict-html--yinghan-dacidian .tag2,
+  .dict-html--yinghan-dacidian .tag4 {
+    color: #8f0610 !important;
+    font-family: var(--font-sans);
+  }
+
   /* ── Dark mode component overrides ── */
   html.dark .dict-html {
     color: #EDE8E3;
@@ -618,6 +870,60 @@ html.dark {
   }
   html.dark .dict-html .cont-similar-yinbiao {
     color: #6B6560;
+  }
+
+  html.dark .dict-html--lerobert-dixel > div:first-child > b:first-of-type,
+  html.dark .dict-html--lerobert-dixel > div:first-child > b:first-of-type small {
+    color: #7DC44A;
+  }
+
+  html.dark .dict-html--lerobert-dixel > div:first-child > b:nth-of-type(2),
+  html.dark .dict-html--lerobert-dixel > div:first-child > span:first-of-type,
+  html.dark .dict-html--lerobert-dixel font[color="#555555"],
+  html.dark .dict-html--lerobert-dixel font[size="2"] {
+    color: #A89F97;
+  }
+
+  html.dark .dict-html--lerobert-dixel > div:first-child > div:not([align="center"]) {
+    border-left-color: #3D5828;
+  }
+
+  html.dark .dict-html--lerobert-dixel > div:first-child > div:not([align="center"])::before,
+  html.dark .dict-html--lerobert-dixel a[href^="entry://"] {
+    color: #7DC44A;
+  }
+
+  html.dark .dict-html--yinghan-dacidian .hw,
+  html.dark .dict-html--yinghan-dacidian .name,
+  html.dark .dict-html--yinghan-dacidian .ex,
+  html.dark .dict-html--yinghan-dacidian span.ex,
+  html.dark .dict-html--yinghan-dacidian a[href^="entry://"] {
+    color: #7DC44A;
+  }
+
+  html.dark .dict-html--yinghan-dacidian .syllabified,
+  html.dark .dict-html--yinghan-dacidian .pr,
+  html.dark .dict-html--yinghan-dacidian .eg,
+  html.dark .dict-html--yinghan-dacidian .etym {
+    color: #A89F97;
+  }
+
+  html.dark .dict-html--yinghan-dacidian .hg {
+    border-bottom-color: #3D3530;
+  }
+
+  html.dark .dict-html--yinghan-dacidian .pos,
+  html.dark .dict-html--yinghan-dacidian .tag3 {
+    background: #1E2F10;
+    color: #7DC44A !important;
+  }
+
+  html.dark .dict-html--yinghan-dacidian .eg {
+    border-left-color: #3D5828;
+  }
+
+  html.dark .dict-html--yinghan-dacidian .etym {
+    background: #262220;
   }
 
   html.dark .vocab-highlight {
