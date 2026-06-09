@@ -12,6 +12,7 @@ export interface ResolvedPaths {
   databasePath: string;
   uploadsDir: string;
   parsedDir: string;
+  multimediaDir: string;
   dictionaryPath: string;
   dictionaries: DictionaryConfig[];
   conjugationsPath: string;

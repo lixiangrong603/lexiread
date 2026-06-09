@@ -3,7 +3,8 @@ import path from 'path';
 import { pathToFileURL } from 'url';
 import { EPub } from 'epub2';
 import { PDFParse } from 'pdf-parse';
-import type { ParsedBookContent, ReaderPage, ReaderTocEntry } from '../src/types';
+import type { ParsedBookContent, ReaderPage, ReaderTocEntry, WordTimestamp } from '../src/types';
+import type { TranscriptionWord } from './transcriptionService';
 
 const PAGE_TARGET_LENGTH = 2200;
 
@@ -273,4 +274,94 @@ export async function parseImportedDocument(options: {
     bookmarks: [],
     extractedAt: new Date().toISOString(),
   };
+}
+
+export function buildPagesFromTranscription(
+  words: TranscriptionWord[],
+  prefix = 'Segment',
+  fullText?: string,
+): ReaderPage[] {
+  const pages: ReaderPage[] = [];
+  let currentWords: TranscriptionWord[] = [];
+  let currentLength = 0;
+
+  const isWordToken = (token: string) => /[\p{L}\p{N}'-]+/u.test(token);
+
+  const buildPageTexts = (pageWordsList: TranscriptionWord[][], punctuatedText?: string) => {
+    if (!punctuatedText?.trim()) {
+      return pageWordsList.map((pageWords) => pageWords.map((w) => w.text).join(' '));
+    }
+
+    const tokens = punctuatedText.match(/[\p{L}\p{N}'-]+|[^\p{L}\p{N}'-]+/gu) ?? [];
+    const pageTexts: string[] = [];
+    let tokenIndex = 0;
+
+    for (const pageWords of pageWordsList) {
+      if (pageWords.length === 0) {
+        pageTexts.push('');
+        continue;
+      }
+
+      const pageTokens: string[] = [];
+      let consumedWords = 0;
+
+      while (tokenIndex < tokens.length && consumedWords < pageWords.length) {
+        const token = tokens[tokenIndex++];
+        pageTokens.push(token);
+        if (isWordToken(token)) {
+          consumedWords += 1;
+        }
+      }
+
+      while (tokenIndex < tokens.length && !isWordToken(tokens[tokenIndex])) {
+        pageTokens.push(tokens[tokenIndex++]);
+      }
+
+      pageTexts.push(pageTokens.join('').trim());
+    }
+
+    if (tokenIndex < tokens.length && pageTexts.length > 0) {
+      pageTexts[pageTexts.length - 1] = `${pageTexts[pageTexts.length - 1]}${tokens.slice(tokenIndex).join('')}`.trim();
+    }
+
+    return pageTexts;
+  };
+
+  const pageWordsList: TranscriptionWord[][] = [];
+
+  for (const word of words) {
+    const joinLen = currentLength > 0 ? 1 : 0;
+    if (currentLength > 0 && currentLength + joinLen + word.text.length > PAGE_TARGET_LENGTH) {
+      pageWordsList.push(currentWords);
+      currentWords = [];
+      currentLength = 0;
+    }
+    currentWords.push(word);
+    currentLength += (currentLength > 0 ? 1 : 0) + word.text.length;
+  }
+
+  if (currentWords.length > 0) {
+    pageWordsList.push(currentWords);
+  }
+
+  const pageTexts = buildPageTexts(pageWordsList, fullText);
+
+  for (let index = 0; index < pageWordsList.length; index += 1) {
+    const pageWords = pageWordsList[index];
+    const text = pageTexts[index] ?? pageWords.map((w) => w.text).join(' ');
+    pages.push({
+      pageNumber: pages.length + 1,
+      label: `${prefix} ${pages.length + 1}`,
+      text,
+      startOffset: 0,
+      endOffset: text.length,
+      words: pageWords.map((w): WordTimestamp => ({
+        text: w.text,
+        startMs: w.startMs,
+        endMs: w.endMs,
+      })),
+    });
+  }
+
+  return pages;
 }

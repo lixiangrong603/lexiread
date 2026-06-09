@@ -19,9 +19,10 @@ export interface Book {
   status: 'reading' | 'finished' | 'paused';
   coverColor: string;
   sourceType?: 'manual' | 'imported';
-  contentType?: 'PDF' | 'EPUB';
+  contentType?: 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO';
+  collection?: string;
   sourceFileName?: string;
-  importStatus?: 'ready' | 'failed';
+  importStatus?: 'ready' | 'failed' | 'processing';
   importError?: string;
   createdAt: string;
   updatedAt: string;
@@ -53,12 +54,19 @@ export interface VocabEntry {
   savedAt: string;
 }
 
+export interface WordTimestamp {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
 export interface ReaderPage {
   pageNumber: number;
   label: string;
   text: string;
   startOffset: number;
   endOffset: number;
+  words?: WordTimestamp[];
 }
 
 export interface ReaderTocEntry {
@@ -82,12 +90,14 @@ export interface ParsedBookContent {
   title: string;
   author: string;
   language: 'EN' | 'FR';
-  contentType: 'PDF' | 'EPUB';
+  contentType: 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO';
   sourceFileName: string;
   pages: ReaderPage[];
   toc?: ReaderTocEntry[];
   bookmarks?: ReaderBookmark[];
   extractedAt: string;
+  audioUrl?: string;
+  durationMs?: number;
 }
 
 export interface LookupResult {

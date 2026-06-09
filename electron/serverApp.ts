@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { rm } from 'fs/promises';
 import path from 'path';
 import express from 'express';
 import multer from 'multer';
@@ -7,20 +8,34 @@ import { AppStateDatabase } from '../server/appStateDb';
 import { BookStorageManager } from '../server/bookStorage';
 import { DictionaryRegistry } from '../server/dictionary';
 import { initVerbIndex, preloadVerbIndex } from '../server/verbIndex';
-import { parseImportedDocument } from '../server/documentParsers';
+import { parseImportedDocument, buildPagesFromTranscription } from '../server/documentParsers';
 import { pickCoverColor } from '../src/types';
-import type { Book, ReaderBookmark, VocabEntry, ReviewResult } from '../src/types';
+import type { Book, ReaderBookmark, VocabEntry, ReviewResult, ParsedBookContent } from '../src/types';
+import { getMediaType, MIME_TYPES, AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, extractAudioFromVideo, convertToWav, checkFfmpegAvailable } from '../server/mediaProcessor';
+import { transcribeAudioFile } from '../server/transcriptionService';
+import type { TranscriptionProgress } from '../server/transcriptionService';
+import { srtToTranscriptionWords } from '../server/srtParser';
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 },
+  limits: { fileSize: 500 * 1024 * 1024 },
 });
 
-function getContentType(fileName: string): 'PDF' | 'EPUB' | null {
+const srtUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+const transcriptionProgressMap = new Map<string, TranscriptionProgress>();
+const transcriptionDoneFlags = new Set<string>();
+
+type AllowedContentType = 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO';
+
+function getContentType(fileName: string): AllowedContentType | null {
   const extension = path.extname(fileName).toLowerCase();
   if (extension === '.pdf') return 'PDF';
   if (extension === '.epub') return 'EPUB';
-  return null;
+  return getMediaType(fileName);
 }
 
 function getLanguage(input: unknown): 'EN' | 'FR' {
@@ -105,9 +120,11 @@ function createImportedBook(parsed: {
   title: string;
   author: string;
   language: 'EN' | 'FR';
-  contentType: 'PDF' | 'EPUB';
+  contentType: AllowedContentType;
   sourceFileName: string;
   pages: Array<unknown>;
+  importStatus?: 'ready' | 'failed' | 'processing';
+  importError?: string;
 }): Book {
   const now = new Date().toISOString();
   return {
@@ -122,7 +139,8 @@ function createImportedBook(parsed: {
     sourceType: 'imported',
     contentType: parsed.contentType,
     sourceFileName: parsed.sourceFileName,
-    importStatus: 'ready',
+    importStatus: parsed.importStatus ?? 'ready',
+    importError: parsed.importError,
     createdAt: now,
     updatedAt: now,
   };
@@ -215,11 +233,20 @@ async function performTranslate(text: string, language: 'EN' | 'FR', getApiKey: 
   return parsed;
 }
 
+interface TranscriptionTask {
+  bookId: string;
+  contentType: 'AUDIO' | 'VIDEO';
+  extension: string;
+  language: 'EN' | 'FR';
+  title: string;
+  author: string;
+}
+
 export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.RequestHandler) {
   const app = express();
 
   const db = new AppStateDatabase(paths.databasePath);
-  const storage = new BookStorageManager(paths.uploadsDir, paths.parsedDir);
+  const storage = new BookStorageManager(paths.uploadsDir, paths.parsedDir, paths.multimediaDir);
   const dictionaryRegistry = new DictionaryRegistry(paths.dictionaries);
   initVerbIndex(paths.conjugationsPath);
 
@@ -240,6 +267,93 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
 
   function getDeepseekApiKey(): string | null {
     return process.env.DEEPSEEK_API_KEY || db.getSetting('deepseek_api_key') || null;
+  }
+
+  async function runBackgroundTranscription(task: TranscriptionTask) {
+    const { bookId, contentType, extension, language, title, author } = task;
+    let transcriptionWavPath: string | null = null;
+
+    try {
+      const credentials = getAzureSpeechCredentials();
+      if (!credentials.key || !credentials.region) {
+        const failedBook = createImportedBook({
+          id: bookId, title, author, language, contentType,
+          sourceFileName: title + extension,
+          pages: [],
+          importStatus: 'failed',
+          importError: 'Azure Speech credentials not configured. Please add them in Settings.',
+        });
+        db.persistImportedBook(failedBook);
+        return;
+      }
+
+      let audioPath = storage.getMultimediaPath(bookId, extension);
+      const ffmpegOk = await checkFfmpegAvailable();
+      if (!ffmpegOk) {
+        const failedBook = createImportedBook({
+          id: bookId, title, author, language, contentType,
+          sourceFileName: title + extension,
+          pages: [],
+          importStatus: 'failed',
+          importError: 'ffmpeg is not installed. Required to normalize audio for transcription.',
+        });
+        db.persistImportedBook(failedBook);
+        return;
+      }
+
+      if (contentType === 'VIDEO') {
+        const videoPath = storage.getStoredOriginalFilePath(bookId, extension);
+        const mp3Path = storage.getMultimediaPath(bookId, '.mp3');
+        audioPath = await extractAudioFromVideo(videoPath, mp3Path);
+      }
+
+      transcriptionWavPath = storage.getMultimediaPath(bookId, '.transcription.wav');
+      await convertToWav(audioPath, transcriptionWavPath);
+
+      const transcription = await transcribeAudioFile(
+        transcriptionWavPath,
+        language,
+        credentials.key,
+        credentials.region,
+        (progress) => {
+          transcriptionProgressMap.set(bookId, progress);
+        },
+      );
+      if (transcription.words.length === 0 && !transcription.fullText.trim()) {
+        throw new Error('Azure Speech completed but did not return any recognized text. Check the selected language and audio clarity, then retry.');
+      }
+
+      const pages = buildPagesFromTranscription(transcription.words, 'Segment', transcription.fullText);
+
+      const parsedContent = await storage.readParsedContent(bookId) as ParsedBookContent & { audioUrl?: string; durationMs?: number };
+      parsedContent.pages = pages as ParsedBookContent['pages'];
+      parsedContent.durationMs = transcription.durationMs;
+      parsedContent.extractedAt = new Date().toISOString();
+
+      await storage.persistParsedContent(parsedContent);
+
+      const readyBook = createImportedBook({
+        id: bookId, title, author, language, contentType,
+        sourceFileName: title + extension,
+        pages,
+      });
+      db.persistImportedBook(readyBook);
+    } catch (error) {
+      const errorMsg = getErrorMessage(error, 'Transcription failed.');
+      const failedBook = createImportedBook({
+        id: bookId, title, author, language, contentType,
+        sourceFileName: title + extension,
+        pages: [],
+        importStatus: 'failed',
+        importError: errorMsg,
+      });
+      db.persistImportedBook(failedBook);
+    } finally {
+      if (transcriptionWavPath) {
+        await rm(transcriptionWavPath, { force: true }).catch(() => {});
+      }
+      transcriptionDoneFlags.add(bookId);
+    }
   }
 
   app.use(express.json());
@@ -279,24 +393,79 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
   app.post('/api/books/import', upload.single('file'), async (req, res) => {
     const uploadedFile = req.file;
     if (!uploadedFile) {
-      return res.status(400).json({ error: 'A PDF or EPUB file is required.' });
+      return res.status(400).json({ error: 'A file is required.' });
     }
 
     const contentType = getContentType(uploadedFile.originalname);
     if (!contentType) {
-      return res.status(400).json({ error: 'Only PDF and EPUB files are supported right now.' });
+      return res.status(400).json({ error: 'Supported formats: PDF, EPUB, MP3, WAV, OGG, M4A, FLAC, MP4, WebM, MOV.' });
     }
 
     const bookId = `b_${Date.now()}_${randomUUID().slice(0, 8)}`;
     const extension = path.extname(uploadedFile.originalname).toLowerCase();
+    const language = getLanguage(req.body.language);
 
     try {
+      // ── Audio / Video ──
+      if (contentType === 'AUDIO' || contentType === 'VIDEO') {
+        const title = typeof req.body.title === 'string' && req.body.title.trim()
+          ? req.body.title.trim()
+          : uploadedFile.originalname.replace(extension, '');
+        const author = typeof req.body.author === 'string' && req.body.author.trim()
+          ? req.body.author.trim()
+          : 'Unknown';
+
+        const collection = typeof req.body.collection === 'string' && req.body.collection.trim()
+          ? req.body.collection.trim()
+          : undefined;
+
+        const book = createImportedBook({
+          id: bookId,
+          title,
+          author,
+          language,
+          contentType,
+          sourceFileName: uploadedFile.originalname,
+          pages: [],
+          importStatus: 'processing',
+        });
+        if (collection) {
+          book.collection = collection;
+        }
+        db.persistImportedBook(book);
+
+        const emptyParsedContent: ParsedBookContent & { audioUrl?: string; durationMs?: number } = {
+          id: bookId,
+          title,
+          author,
+          language,
+          contentType,
+          sourceFileName: uploadedFile.originalname,
+          pages: [],
+          bookmarks: [],
+          extractedAt: new Date().toISOString(),
+          audioUrl: `/api/books/${bookId}/multimedia`,
+        };
+        await storage.persistParsedContent(emptyParsedContent);
+
+        const writeOps: Promise<unknown>[] = [
+          storage.persistOriginalFile(bookId, extension, uploadedFile.buffer),
+        ];
+        if (contentType === 'AUDIO') {
+          writeOps.push(storage.persistMultimediaFile(bookId, extension, uploadedFile.buffer));
+        }
+        await Promise.all(writeOps);
+
+        return res.json({ book });
+      }
+
+      // PDF / EPUB
       const storedFilePath = await storage.persistOriginalFile(bookId, extension, uploadedFile.buffer);
       const parsedContent = await parseImportedDocument({
         bookId,
         filePath: storedFilePath,
         fileName: uploadedFile.originalname,
-        language: getLanguage(req.body.language),
+        language,
         contentType,
       });
 
@@ -308,6 +477,9 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
       }
       if (typeof req.body.author === 'string' && req.body.author.trim()) {
         book.author = req.body.author.trim();
+      }
+      if (typeof req.body.collection === 'string' && req.body.collection.trim()) {
+        book.collection = req.body.collection.trim();
       }
 
       db.persistImportedBook(book);
@@ -322,10 +494,152 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
     }
   });
 
+  app.post('/api/books/:id/srt', srtUpload.single('srt'), async (req, res) => {
+    try {
+      const srtFile = req.file;
+      if (!srtFile) return res.status(400).json({ error: 'An SRT file is required.' });
+
+      const srtContent = srtFile.buffer.toString('utf-8');
+      const { words, fullText } = srtToTranscriptionWords(srtContent);
+      if (words.length === 0) {
+        return res.status(400).json({ error: 'SRT file contains no recognized subtitle entries.' });
+      }
+
+      const pages = buildPagesFromTranscription(words, 'Segment', fullText);
+
+      const content = await storage.readParsedContent(req.params.id) as ParsedBookContent & { audioUrl?: string; durationMs?: number };
+      if (!content.audioUrl) {
+        return res.status(400).json({ error: 'This book is not an audio book.' });
+      }
+
+      content.pages = pages as ParsedBookContent['pages'];
+      content.durationMs = words.length > 0 ? words[words.length - 1].endMs : content.durationMs;
+      content.extractedAt = new Date().toISOString();
+      await storage.persistParsedContent(content);
+
+      const book = db.getBookById(req.params.id);
+      if (book) {
+        const updatedBook = { ...book, totalPages: pages.length, currentPage: pages.length > 0 ? 1 : 0, status: 'reading' as const, importStatus: 'ready' as const, importError: undefined, updatedAt: new Date().toISOString() };
+        db.persistImportedBook(updatedBook);
+      }
+
+      res.json({ ok: true, pageCount: pages.length });
+    } catch (error) {
+      console.error('SRT import failed:', error);
+      res.status(500).json({ error: getErrorMessage(error, 'Failed to import SRT file.') });
+    }
+  });
+
+  app.post('/api/books/:id/transcribe', async (req, res) => {
+    try {
+      const bookId = req.params.id;
+
+      const content = await storage.readParsedContent(bookId) as ParsedBookContent & { audioUrl?: string; durationMs?: number };
+      if (!content.audioUrl) {
+        return res.status(400).json({ error: 'This book is not an audio/video book.' });
+      }
+
+      // Reset to processing
+      const book = createImportedBook({
+        id: bookId,
+        title: content.title,
+        author: content.author,
+        language: content.language,
+        contentType: content.contentType as 'AUDIO' | 'VIDEO',
+        sourceFileName: content.sourceFileName,
+        pages: [],
+        importStatus: 'processing',
+      });
+      db.persistImportedBook(book);
+
+      content.pages = [];
+      content.durationMs = undefined;
+      await storage.persistParsedContent(content);
+
+      const ext = path.extname(content.sourceFileName).toLowerCase();
+
+      setImmediate(() => {
+        runBackgroundTranscription({
+          bookId,
+          contentType: content.contentType as 'AUDIO' | 'VIDEO',
+          extension: ext,
+          language: content.language,
+          title: content.title,
+          author: content.author,
+        }).catch((err) => {
+          console.error('Retry transcription failed:', err);
+        });
+      });
+
+      return res.json({ ok: true, book });
+    } catch (error) {
+      console.error('Retry transcribe failed:', error);
+      return res.status(500).json({ error: getErrorMessage(error, 'Failed to start transcription.') });
+    }
+  });
+
+  app.get('/api/books/:id/transcription-progress', (req, res) => {
+    const bookId = req.params.id;
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+
+    res.write('\n');
+
+    let lastSent: string | null = null;
+
+    const interval = setInterval(() => {
+      const progress = transcriptionProgressMap.get(bookId);
+      const done = transcriptionDoneFlags.has(bookId);
+
+      let data: string;
+      if (progress) {
+        data = JSON.stringify({ ...progress, done });
+      } else {
+        data = JSON.stringify({ wordCount: 0, estimatedProgress: 0, done });
+      }
+
+      if (data !== lastSent) {
+        lastSent = data;
+        res.write(`data: ${data}\n\n`);
+      }
+
+      if (done) {
+        clearInterval(interval);
+        transcriptionProgressMap.delete(bookId);
+        transcriptionDoneFlags.delete(bookId);
+        res.end();
+      }
+    }, 500);
+
+    req.on('close', () => {
+      clearInterval(interval);
+    });
+  });
+
+  app.put('/api/books/:id/pages', async (req, res) => {
+    try {
+      const pages = (req.body as { pages?: unknown })?.pages;
+      if (!Array.isArray(pages)) {
+        return res.status(400).json({ error: 'pages array is required.' });
+      }
+      await storage.updateParsedContentPages(req.params.id, pages);
+      res.json({ ok: true });
+    } catch (error) {
+      res.status(500).json({ error: getErrorMessage(error, 'Failed to save pages.') });
+    }
+  });
+
   app.get('/api/books/:id/content', async (req, res) => {
     try {
       const content = await storage.readParsedContent(req.params.id);
-      res.json(content);
+      const books = db.readPersistedAppState().books;
+      const meta = books.find((b) => b.id === req.params.id);
+      res.json({ ...content, importStatus: meta?.importStatus, importError: meta?.importError });
     } catch (error) {
       console.error('Book content read failed:', error);
       res.status(404).json({ error: 'Stored content was not found for this book.' });
@@ -353,6 +667,24 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
     }
   });
 
+  app.get('/api/books/:id/multimedia', async (req, res) => {
+    try {
+      const filePath = await storage.resolveMultimediaFilePath(req.params.id);
+      if (!filePath) {
+        return res.status(404).json({ error: 'Multimedia file not found for this book.' });
+      }
+
+      const extension = path.extname(filePath).toLowerCase();
+      const mimeType = MIME_TYPES[extension] || 'audio/mpeg';
+      res.type(mimeType);
+
+      return res.sendFile(filePath);
+    } catch (error) {
+      console.error('Multimedia file read failed:', error);
+      return res.status(500).json({ error: 'Failed to load multimedia file.' });
+    }
+  });
+
   app.put('/api/books/:id/bookmarks', async (req, res) => {
     try {
       const content = await storage.updateStoredBookmarks(req.params.id, readBookmarksPayload(req.body));
@@ -374,19 +706,45 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
     }
   });
 
+  function getAzureSpeechCredentials(): { key: string | null; region: string | null } {
+    return {
+      key: process.env.AZURE_SPEECH_KEY || db.getSetting('azure_speech_key') || null,
+      region: process.env.AZURE_SPEECH_REGION || db.getSetting('azure_speech_region') || null,
+    };
+  }
+
   app.get('/api/settings', (_req, res) => {
-    const hasKey = Boolean(process.env.DEEPSEEK_API_KEY || db.getSetting('deepseek_api_key'));
-    res.json({ hasDeepseekKey: hasKey });
+    const hasDeepseekKey = Boolean(process.env.DEEPSEEK_API_KEY || db.getSetting('deepseek_api_key'));
+    const hasAzureSpeechKey = Boolean(process.env.AZURE_SPEECH_KEY || db.getSetting('azure_speech_key'));
+    const azureSpeechRegion = db.getSetting('azure_speech_region') || '';
+    res.json({ hasDeepseekKey, hasAzureSpeechKey, azureSpeechRegion });
   });
 
-  app.put('/api/settings', (req, res) => {
-    const body = req.body as { deepseekKey?: unknown };
-    const key = typeof body.deepseekKey === 'string' ? body.deepseekKey.trim() : '';
-    if (!key) {
-      return res.status(400).json({ error: 'deepseekKey is required.' });
+  const trySaveSetting = (body: Record<string, unknown>, field: string, dbKey: string): boolean => {
+    const value = typeof body[field] === 'string' ? (body[field] as string).trim() : '';
+    if (value) {
+      db.setSetting(dbKey, value);
+      return true;
     }
-    db.setSetting('deepseek_api_key', key);
-    return res.json({ ok: true });
+    return false;
+  };
+
+  app.put('/api/settings', (req, res) => {
+    const body = req.body as Record<string, unknown>;
+
+    const saved =
+      trySaveSetting(body, 'deepseekKey', 'deepseek_api_key') ||
+      trySaveSetting(body, 'azureSpeechKey', 'azure_speech_key') ||
+      trySaveSetting(body, 'azureSpeechRegion', 'azure_speech_region');
+
+    if (!saved) {
+      return res.status(400).json({ error: 'No valid setting values provided.' });
+    }
+
+    const hasDeepseekKey = Boolean(process.env.DEEPSEEK_API_KEY || db.getSetting('deepseek_api_key'));
+    const hasAzureSpeechKey = Boolean(process.env.AZURE_SPEECH_KEY || db.getSetting('azure_speech_key'));
+
+    return res.json({ ok: true, hasDeepseekKey, hasAzureSpeechKey });
   });
 
   app.get('/api/books/:bookId/translations', (req, res) => {

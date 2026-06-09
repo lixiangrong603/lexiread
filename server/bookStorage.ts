@@ -1,6 +1,9 @@
-import { mkdir, readFile, rm, writeFile } from 'fs/promises';
+import { stat, mkdir, readFile, rm, writeFile } from 'fs/promises';
 import path from 'path';
 import type { ParsedBookContent, ReaderBookmark } from '../src/types';
+import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from './mediaProcessor';
+
+const MEDIA_EXTENSIONS = [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS];
 
 export class BookStorageManager {
   private dirsEnsured = false;
@@ -8,7 +11,30 @@ export class BookStorageManager {
   constructor(
     private uploadsDir: string,
     private parsedDir: string,
+    private multimediaDir: string,
   ) {}
+
+  getMultimediaPath(bookId: string, extension: string) {
+    return path.join(this.multimediaDir, `${bookId}${extension}`);
+  }
+
+  async persistMultimediaFile(bookId: string, extension: string, buffer: Buffer) {
+    await this.ensureStorageDirs();
+    const filePath = this.getMultimediaPath(bookId, extension);
+    await writeFile(filePath, buffer);
+    return filePath;
+  }
+
+  async resolveMultimediaFilePath(bookId: string) {
+    for (const ext of MEDIA_EXTENSIONS) {
+      try {
+        const filePath = this.getMultimediaPath(bookId, ext);
+        await stat(filePath);
+        return filePath;
+      } catch { /* not found, try next */ }
+    }
+    return null;
+  }
 
   getStoredOriginalFilePath(bookId: string, extension: string) {
     return path.join(this.uploadsDir, `${bookId}${extension}`);
@@ -63,13 +89,23 @@ export class BookStorageManager {
     return nextContent;
   }
 
+  async updateParsedContentPages(bookId: string, pages: ParsedBookContent['pages']) {
+    await this.ensureStorageDirs();
+    const content = await this.readParsedContent(bookId);
+    content.pages = pages;
+    await writeFile(this.getParsedContentPath(bookId), JSON.stringify(content));
+    return content;
+  }
+
   async deleteStoredBook(bookId: string) {
     await this.ensureStorageDirs();
-    await Promise.allSettled([
+    const cleanupOps = [
       rm(this.getParsedContentPath(bookId), { force: true }),
       rm(path.join(this.uploadsDir, `${bookId}.pdf`), { force: true }),
       rm(path.join(this.uploadsDir, `${bookId}.epub`), { force: true }),
-    ]);
+      ...MEDIA_EXTENSIONS.map(ext => rm(this.getMultimediaPath(bookId, ext), { force: true })),
+    ];
+    await Promise.allSettled(cleanupOps);
   }
 
   private async ensureStorageDirs() {
@@ -77,6 +113,7 @@ export class BookStorageManager {
     await Promise.all([
       mkdir(this.uploadsDir, { recursive: true }),
       mkdir(this.parsedDir, { recursive: true }),
+      mkdir(this.multimediaDir, { recursive: true }),
     ]);
     this.dirsEnsured = true;
   }
@@ -87,6 +124,7 @@ const STORAGE_ROOT = path.join(process.cwd(), 'storage');
 const defaultStorage = new BookStorageManager(
   path.join(STORAGE_ROOT, 'uploads'),
   path.join(STORAGE_ROOT, 'parsed'),
+  path.join(STORAGE_ROOT, 'multimedia'),
 );
 
 export const getStoredOriginalFilePath = (bookId: string, extension: string) =>

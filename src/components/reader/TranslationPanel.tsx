@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { BookmarkPlus, Loader2, X } from 'lucide-react';
 import type { Book, TranslatedSentence, TranslationResult } from '../../types';
@@ -21,7 +21,7 @@ export function TranslationPanel({
   onClose,
 }: TranslationPanelProps) {
   const [translationResult, setTranslationResult] = useState<TranslationResult | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const requestIdRef = useRef(0);
 
@@ -50,10 +50,6 @@ export function TranslationPanel({
       }
     }
   }, [language]);
-
-  useEffect(() => {
-    void performTranslation(text);
-  }, [text]);
 
   const handleSave = () => {
     if (!translationResult) return;

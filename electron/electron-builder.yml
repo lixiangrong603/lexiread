@@ -6,6 +6,8 @@ directories:
 extraResources:
   - from: data
     to: data
+  - from: ffmpeg
+    to: ffmpeg
 
 files:
   - dist/**/*

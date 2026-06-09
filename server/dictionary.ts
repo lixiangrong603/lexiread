@@ -176,11 +176,13 @@ function generateFrenchLemmaCandidates(word: string) {
 
 export class DictionaryService {
   private mdictInstance: any = null;
+  private mddInstance: any = null;
   private static readonly DIRECT_MATCH_SCORE_THRESHOLD = 40;
 
   constructor(
     private mdxPath: string,
-    private language: 'EN' | 'FR' = 'FR'
+    private language: 'EN' | 'FR' = 'FR',
+    private mddPath?: string
   ) {}
 
   async lookup(word: string): Promise<LookupResult | null> {
@@ -226,20 +228,49 @@ export class DictionaryService {
     }
   }
 
+  private async initMdictInstance(mdictPath: string, label: string): Promise<any> {
+    // @ts-ignore
+    const instance = new Mdict(mdictPath);
+    let attempts = 0;
+    while (!instance.adaptKey && attempts < 50) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      attempts++;
+    }
+    if (!instance.adaptKey) {
+      console.error(`${label} failed to initialize adaptKey after timeout`);
+    }
+    return instance;
+  }
+
   private async getMdict() {
     if (!this.mdictInstance) {
-      // @ts-ignore
-      this.mdictInstance = new Mdict(this.mdxPath);
-      let attempts = 0;
-      while (!this.mdictInstance.adaptKey && attempts < 50) {
-        await new Promise(resolve => setTimeout(resolve, 50));
-        attempts++;
-      }
-      if (!this.mdictInstance.adaptKey) {
-        console.error('MDX Dictionary failed to initialize adaptKey after timeout');
-      }
+      this.mdictInstance = await this.initMdictInstance(this.mdxPath, 'MDX Dictionary');
     }
     return this.mdictInstance;
+  }
+
+  private async getMdd() {
+    if (!this.mddPath) return null;
+    if (!this.mddInstance) {
+      this.mddInstance = await this.initMdictInstance(this.mddPath, 'MDD Dictionary');
+    }
+    return this.mddInstance;
+  }
+
+  hasResources(): boolean {
+    return !!this.mddPath;
+  }
+
+  async resolveResource(resourcePath: string): Promise<ArrayBuffer | null> {
+    const mdd = await this.getMdd();
+    if (!mdd) return null;
+    try {
+      const data = await (mdd as any).getWordList(resourcePath);
+      if (Array.isArray(data)) return null;
+      return data as ArrayBuffer;
+    } catch {
+      return null;
+    }
   }
 
   private async lookupWordDirectly(
@@ -354,7 +385,7 @@ export class DictionaryRegistry {
   constructor(configs: DictionaryConfig[]) {
     for (const config of configs) {
       this.services.set(config.id, {
-        service: new DictionaryService(config.mdxPath, config.language),
+        service: new DictionaryService(config.mdxPath, config.language, config.mddPath),
         config,
       });
     }

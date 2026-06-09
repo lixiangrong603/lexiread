@@ -32,6 +32,8 @@ interface SelectionState {
   originalTextWord: string;
   pageNumber: number;
   context: string;
+  panelTop: number;
+  panelLeft?: number;
 }
 
 function normalizeContent(parsed: ParsedBookContent): ParsedBookContent {
@@ -798,11 +800,18 @@ export function PdfLayoutReader({
       ? Math.min(matchIndex + word.length + 90, page.text.length)
       : Math.min(page.text.length, 180);
 
+    const panelPosition = getLookupPanelPosition(
+      range?.getBoundingClientRect(),
+      readerShellRef.current?.getBoundingClientRect(),
+    );
+
     setSelection({
       word,
       originalTextWord: word,
       pageNumber: selectedPageNumber,
       context: page.text.slice(contextStart, contextEnd).trim(),
+      panelTop: panelPosition.top,
+      panelLeft: panelPosition.left,
     });
   };
 
@@ -853,54 +862,46 @@ export function PdfLayoutReader({
             </div>
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-            <div className="space-y-2">
-              <input
-                type="range"
-                min={1}
-                max={Math.max(totalPages, 1)}
-                step={1}
-                value={Math.min(pageNumber, Math.max(totalPages, 1))}
-                onChange={(event) => updatePage(Number(event.target.value))}
-                className="reader-slider w-full"
-                aria-label="PDF reading progress"
-              />
-            </div>
-
-            <div className="flex items-center gap-2 justify-start lg:justify-end">
-              <button
-                onClick={toggleBookmarkSidebar}
-                className={`w-9 h-9 rounded-full border border-border flex items-center justify-center transition-colors ${isSidebarOpen ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
-                aria-label={isSidebarOpen ? 'Hide bookmark sidebar' : 'Show bookmark sidebar'}
-                title="Bookmarks"
-              >
-                {isSidebarOpen ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
-              </button>
-              <button
-                onClick={toggleCurrentPageBookmark}
-                className={`w-9 h-9 rounded-full border border-border flex items-center justify-center transition-colors ${activeBookmark ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
-                aria-label={activeBookmark ? 'Remove bookmark for current page' : 'Add bookmark for current page'}
-                title={activeBookmark ? 'Bookmarked' : 'Bookmark'}
-              >
-                <Bookmark size={15} fill={activeBookmark ? 'currentColor' : 'none'} />
-              </button>
-              <button
-                onClick={() => updatePage(pageNumber - 1)}
-                disabled={pageNumber <= 1}
-                className="px-4 py-2 rounded-full border border-border text-xs font-bold text-text-secondary disabled:opacity-40 disabled:cursor-not-allowed hover:bg-bg transition-colors flex items-center gap-1"
-              >
-                <ChevronLeft size={14} />
-                Previous
-              </button>
-              <button
-                onClick={() => updatePage(pageNumber + 1)}
-                disabled={pageNumber >= totalPages}
-                className="px-4 py-2 rounded-full bg-accent text-white text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:bg-opacity-90 transition-colors flex items-center gap-1"
-              >
-                Next
-                <ChevronRight size={14} />
-              </button>
-            </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="range"
+              min={1}
+              max={Math.max(totalPages, 1)}
+              step={1}
+              value={Math.min(pageNumber, Math.max(totalPages, 1))}
+              onChange={(event) => updatePage(Number(event.target.value))}
+              className="flex-1 min-w-0 reader-slider"
+              aria-label="PDF reading progress"
+            />
+            <button
+              onClick={toggleBookmarkSidebar}
+              className={`w-8 h-8 rounded-full border border-border flex items-center justify-center transition-colors ${isSidebarOpen ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
+              aria-label={isSidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+            >
+              {isSidebarOpen ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
+            </button>
+            <button
+              onClick={toggleCurrentPageBookmark}
+              className={`w-8 h-8 rounded-full border border-border flex items-center justify-center transition-colors ${activeBookmark ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
+              aria-label={activeBookmark ? 'Remove bookmark' : 'Add bookmark'}
+            >
+              <Bookmark size={13} fill={activeBookmark ? 'currentColor' : 'none'} />
+            </button>
+            <span className="text-[11px] text-text-muted tabular-nums flex-shrink-0">{pageNumber}/{totalPages}</span>
+            <button
+              onClick={() => updatePage(pageNumber - 1)}
+              disabled={pageNumber <= 1}
+              className="px-2.5 py-1.5 rounded-full border border-border text-[11px] font-bold text-text-secondary disabled:opacity-40 disabled:cursor-not-allowed hover:bg-bg transition-colors flex items-center gap-1 flex-shrink-0"
+            >
+              <ChevronLeft size={12} />
+            </button>
+            <button
+              onClick={() => updatePage(pageNumber + 1)}
+              disabled={pageNumber >= totalPages}
+              className="px-2.5 py-1.5 rounded-full bg-accent text-white text-[11px] font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:bg-opacity-90 transition-colors flex items-center gap-1 flex-shrink-0"
+            >
+              <ChevronRight size={12} />
+            </button>
           </div>
         </div>
 
@@ -983,7 +984,8 @@ export function PdfLayoutReader({
             bookId={book.id}
             bookTitle={book.title}
             savedVocab={savedVocab}
-            panelTop={96}
+            panelTop={selection.panelTop}
+            panelLeft={selection.panelLeft}
             onSaveVocab={onSaveVocab}
             onClose={() => setSelection(null)}
           />

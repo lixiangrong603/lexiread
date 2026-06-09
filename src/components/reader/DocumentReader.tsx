@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Bookmark, ChevronLeft, ChevronRight, Loader2, X } from 'lucide-react';
-import { Book, JumpTarget, ParsedBookContent, ReaderBookmark, ReaderTocEntry, TranslatedSentence, VocabEntry } from '../../types';
+import { Bookmark, ChevronLeft, ChevronRight, Loader2, Play, Pause, X } from 'lucide-react';
+import { Book, JumpTarget, ParsedBookContent, ReaderBookmark, ReaderTocEntry, TranslatedSentence, VocabEntry, WordTimestamp } from '../../types';
 import { ReaderFloatingControls } from './ReaderFloatingControls';
 import { SavedVocabLookupPanel, getLookupPanelPosition } from './SavedVocabLookupPanel';
 import { DictionaryPanel } from './DictionaryPanel';
 import { TranslationPanel } from './TranslationPanel';
 import { sanitizeHighlightTerm, buildSentenceHighlightKey, normalizeHighlightTerm } from './highlightUtils';
+import { useAudioSync } from '../../hooks/useAudioSync';
+import { formatTime } from './AudioPlayerBar';
+
 
 interface DocumentReaderProps {
   book: Book;
@@ -351,9 +354,110 @@ function buildBookmarkPreview(text: string) {
 
 function getRenderableParagraphs(text: string) {
   return text
-    .split(/\n\n+/)
-    .map((paragraph) => paragraph.replace(/\n+/g, ' ').replace(/[ \t]+/g, ' ').trim())
+    .split(/\n+/)
+    .map((paragraph) => paragraph.replace(/[ \t]+/g, ' ').trim())
     .filter(Boolean);
+}
+
+interface RenderHighlightContext {
+  highlightMap: Map<string, VocabEntry>;
+  regex: RegExp | null;
+  sentenceMap: Map<string, TranslatedSentence>;
+  sentenceRegex: RegExp | null;
+  onHover: (entry: VocabEntry, rect: DOMRect) => void;
+  onLeave: () => void;
+  onSentenceHover: (entry: TranslatedSentence, top: number) => void;
+  onSentenceLeave: () => void;
+}
+
+function renderAudioParagraph(
+  paragraph: string,
+  pageWords: WordTimestamp[] | undefined,
+  wordOffset: number,
+  currentTimeMs: number,
+  onWordClick: (startMs: number) => void,
+  highlightCtx: RenderHighlightContext,
+): { elements: React.ReactNode[]; consumed: number } {
+  if (!pageWords || pageWords.length === 0) return { elements: [paragraph], consumed: 0 };
+
+  const { highlightMap, regex, sentenceMap, sentenceRegex, onHover, onLeave, onSentenceHover, onSentenceLeave } = highlightCtx;
+  const sentenceParts = sentenceRegex ? paragraph.split(sentenceRegex) : [paragraph];
+  const elements: React.ReactNode[] = [];
+  let cursor = 0;
+
+  for (let si = 0; si < sentenceParts.length; si++) {
+    const sentencePart = sentenceParts[si];
+    if (!sentencePart) continue;
+
+    const sentenceEntry = sentenceMap.get(sentencePart.toLowerCase()) ?? undefined;
+    const sentenceKey = sentenceEntry ? buildSentenceHighlightKey(sentenceEntry.text) : undefined;
+    let hasAnchor = false;
+
+    const segments = sentencePart.split(/(\s+|[^\p{L}\p{N}'-]+)/u);
+
+    for (let i = 0; i < segments.length; i++) {
+      const token = segments[i];
+      if (!token) continue;
+
+      if (!/[\p{L}\p{N}'-]+/u.test(token)) {
+        elements.push(token);
+        continue;
+      }
+
+      const timing = pageWords[wordOffset + cursor];
+      cursor++;
+
+      if (!timing) {
+        elements.push(token);
+        continue;
+      }
+
+      const isActive = currentTimeMs >= timing.startMs && currentTimeMs < timing.endMs;
+      const entry = regex ? highlightMap.get(token.toLowerCase()) : undefined;
+
+      const highlightClasses = ['word-timed'];
+      if (isActive) highlightClasses.push('word-active');
+      if (entry && sentenceEntry) {
+        highlightClasses.push('vocab-highlight', 'sentence-highlight-inline');
+      } else if (entry) {
+        highlightClasses.push('vocab-highlight');
+      } else if (sentenceEntry) {
+        highlightClasses.push('sentence-highlight');
+      }
+
+      const dataAttrs: Record<string, string> = {};
+      if (sentenceKey) {
+        dataAttrs['data-sentence-text'] = sentenceKey;
+        if (!hasAnchor) {
+          dataAttrs['data-sentence-anchor'] = 'true';
+          hasAnchor = true;
+        }
+      }
+
+      elements.push(
+        <span
+          key={`w_${wordOffset + cursor}_${timing.startMs}`}
+          data-start-ms={timing.startMs}
+          data-end-ms={timing.endMs}
+          {...dataAttrs}
+          className={highlightClasses.join(' ')}
+          onClick={() => onWordClick(timing.startMs)}
+          onMouseEnter={(e) => {
+            if (entry) onHover(entry, (e.currentTarget as HTMLElement).getBoundingClientRect());
+            if (sentenceEntry) onSentenceHover(sentenceEntry, (e.currentTarget as HTMLElement).getBoundingClientRect().top);
+          }}
+          onMouseLeave={() => {
+            if (entry) onLeave();
+            if (sentenceEntry) onSentenceLeave();
+          }}
+        >
+          {token}
+        </span>,
+      );
+    }
+  }
+
+  return { elements, consumed: cursor };
 }
 
 export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVocab, onSaveTranslation, onDeleteTranslation, onUpdateBook, jumpToVocab = null, onJumpToVocabHandled }: DocumentReaderProps) {
@@ -368,45 +472,137 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
   const [vocabHover, setVocabHover] = useState<{ entry: VocabEntry; panelTop: number; panelLeft?: number } | null>(null);
   const [sentenceHover, setSentenceHover] = useState<{ entry: TranslatedSentence; top: number } | null>(null);
   const [sentenceSelection, setSentenceSelection] = useState<{ text: string; pageNumber: number } | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editTexts, setEditTexts] = useState<Record<number, string>>({});
+  const [isSaving, setIsSaving] = useState(false);
+  const [isImportingSrt, setIsImportingSrt] = useState(false);
+  const srtInputRef = useRef<HTMLInputElement>(null);
+  const [transcriptionProgress, setTranscriptionProgress] = useState<{ wordCount: number; estimatedProgress: number } | null>(null);
   const articleRef = useRef<HTMLElement>(null);
   const readerShellRef = useRef<HTMLDivElement>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sentenceHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const isAudioBook = book.contentType === 'AUDIO' || book.contentType === 'VIDEO';
+  const audioUrl = content?.audioUrl ?? null;
+
+  const audioSync = useAudioSync(isAudioBook && audioUrl ? audioUrl : '');
+
+  useEffect(() => {
+    if (!isAudioBook) return;
+    const activeWord = articleRef.current?.querySelector('.word-active');
+    if (activeWord) {
+      activeWord.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [audioSync.currentTimeMs, isAudioBook]);
+
   useEffect(() => {
     let cancelled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollCount = 0;
+    const MAX_POLLS = 40; // ~2 minutes at 3s intervals
 
     async function loadContent() {
-      setIsLoadingContent(true);
-      setContentError('');
-
       try {
         const response = await fetch(`/api/books/${book.id}/content`);
-        const payload = await response.json();
+        const payload = await response.json() as ParsedBookContent & { importStatus?: string; importError?: string; error?: string };
         if (!response.ok) {
           throw new Error(payload.error || 'Failed to load stored content.');
         }
 
         if (!cancelled) {
-          setContent(normalizeContent(payload as ParsedBookContent));
+          const normalized = normalizeContent(payload);
+
+          if (isAudioBook && normalized.pages.length === 0) {
+            const importStatus = payload.importStatus;
+
+            // Check if transcription failed
+            if (importStatus === 'failed') {
+              setContent(normalized);
+              setIsLoadingContent(false);
+              setIsTranscribing(false);
+              setContentError(payload.importError || 'Audio transcription failed.');
+              return;
+            }
+
+            if (importStatus === 'ready') {
+              setContent(normalized);
+              setIsLoadingContent(false);
+              setIsTranscribing(false);
+              setContentError(payload.importError || 'Transcription completed, but no readable text was returned. Try Retry after checking the selected language and audio quality.');
+              return;
+            }
+
+            // Handle timeout after too many polls
+            pollCount++;
+            if (pollCount >= MAX_POLLS) {
+              setContent(normalized);
+              setIsLoadingContent(false);
+              setIsTranscribing(false);
+              setContentError('Transcription is taking too long. It may have failed — try the Retry button below.');
+              return;
+            }
+
+            setContent(normalized);
+            setIsLoadingContent(false);
+            pollTimer = setTimeout(loadContent, 3000);
+            return;
+          }
+
+          setIsTranscribing(false);
+          setContent(normalized);
+          setIsLoadingContent(false);
         }
       } catch (error) {
         if (!cancelled) {
           setContentError(error instanceof Error ? error.message : 'Failed to load stored content.');
-        }
-      } finally {
-        if (!cancelled) {
           setIsLoadingContent(false);
         }
       }
     }
 
+    setIsLoadingContent(true);
+    setContentError('');
     loadContent();
+
     return () => {
       cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
     };
-  }, [book.id]);
+  }, [book.id, retryCount]);
+
+  useEffect(() => {
+    if (!isAudioBook || !isTranscribing || !content || content.pages.length > 0 || contentError) return;
+
+    setTranscriptionProgress(null);
+    const eventSource = new EventSource(`/api/books/${book.id}/transcription-progress`);
+
+    eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data) as { wordCount: number; estimatedProgress: number; done: boolean };
+        setTranscriptionProgress({ wordCount: data.wordCount, estimatedProgress: data.estimatedProgress });
+        if (data.done) {
+          eventSource.close();
+        }
+      } catch { /* ignore parse errors */ }
+    };
+
+    eventSource.onerror = () => {
+      eventSource.close();
+    };
+
+    return () => {
+      eventSource.close();
+    };
+  }, [book.id, isAudioBook, isTranscribing, content?.pages.length, contentError]);
+
+  useEffect(() => {
+    setIsEditing(false);
+    setEditTexts({});
+  }, [pageIndex]);
 
   useEffect(() => {
     if (!content) {
@@ -513,6 +709,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
       if (e.target instanceof HTMLElement && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
       if (e.key === 'ArrowRight') { e.preventDefault(); updateProgress(pageIndexRef.current + 1); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); updateProgress(pageIndexRef.current - 1); }
+      else if (e.key === ' ' && isAudioBook) { e.preventDefault(); audioSync.togglePlayPause(); }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -735,11 +932,99 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
   }
 
   if (contentError || !content || !activePage) {
+    const isAudioProcessing = isAudioBook && content && content.pages.length === 0 && !contentError && isTranscribing;
+    const isAudioWaiting = isAudioBook && content && content.pages.length === 0 && !contentError && !isTranscribing;
+    const isAudioError = isAudioBook && (contentError || book.importStatus === 'failed');
+
+    if (isAudioWaiting) {
+      return (
+        <div className="bg-surface border border-border rounded-3xl min-h-[420px] shadow-sm flex items-center justify-center p-8">
+          <div className="flex flex-col items-center gap-5 max-w-sm text-center">
+            <p className="text-sm font-bold text-text-primary">Audio book ready</p>
+            <p className="text-xs text-text-secondary leading-relaxed">
+              This book hasn't been transcribed yet. You can play the audio now, or start transcription to enable word-synced reading.
+            </p>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={async () => {
+                  try {
+                    const r = await fetch(`/api/books/${book.id}/transcribe`, { method: 'POST' });
+                    if (r.ok) {
+                      setIsTranscribing(true);
+                      setContentError('');
+                      setRetryCount((c) => c + 1);
+                    }
+                  } catch { /* ignore */ }
+                }}
+                className="px-5 py-2.5 bg-accent text-white rounded-full text-xs font-bold hover:bg-opacity-90 transition-all"
+              >
+                Start Transcription
+              </button>
+              <button
+                onClick={() => srtInputRef.current?.click()}
+                disabled={isImportingSrt}
+                className="px-5 py-2.5 border border-border text-text-secondary rounded-full text-xs font-bold hover:bg-bg transition-all disabled:opacity-50"
+              >
+                {isImportingSrt ? 'Importing...' : 'Import SRT'}
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (isAudioProcessing) {
+      const pct = transcriptionProgress ? Math.round(transcriptionProgress.estimatedProgress * 100) : 0;
+      return (
+        <div className="bg-surface border border-border rounded-3xl min-h-[420px] shadow-sm flex items-center justify-center p-8">
+          <div className="flex flex-col items-center gap-4 w-72">
+            <Loader2 size={24} className="animate-spin text-accent" />
+            <p className="text-xs font-bold uppercase tracking-[0.2em] text-text-secondary">Transcribing audio...</p>
+            {transcriptionProgress && (
+              <>
+                <div className="w-full bg-border rounded-full h-2 overflow-hidden">
+                  <div
+                    className="h-full bg-accent rounded-full transition-all duration-500 ease-out"
+                    style={{ width: `${Math.max(pct, 2)}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-text-muted">
+                  {transcriptionProgress.wordCount.toLocaleString()} words recognized{pct > 0 ? ` · ${pct}%` : ''}
+                </p>
+              </>
+            )}
+            {!transcriptionProgress && (
+              <p className="text-[11px] text-text-muted">This may take a few minutes depending on file size.</p>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="bg-surface border border-border rounded-3xl min-h-[420px] shadow-sm flex items-center justify-center p-8 text-center">
         <div className="space-y-3 max-w-md">
           <p className="text-sm font-bold text-text-primary">Unable to open this imported book</p>
-          <p className="text-xs text-text-secondary leading-relaxed">{contentError || 'No readable content was found for this file.'}</p>
+          <p className="text-xs text-text-secondary leading-relaxed">
+            {contentError || book.importError || 'No readable content was found for this file.'}
+          </p>
+          {isAudioError && (
+            <button
+              onClick={async () => {
+                try {
+                  const r = await fetch(`/api/books/${book.id}/transcribe`, { method: 'POST' });
+                  if (r.ok) {
+                    setIsTranscribing(true);
+                    setContentError('');
+                    setRetryCount((c) => c + 1);
+                  }
+                } catch { /* ignore */ }
+              }}
+              className="mt-2 px-4 py-2 bg-accent text-white rounded-full text-xs font-bold hover:bg-opacity-90 transition-all"
+            >
+              Retry Transcription
+            </button>
+          )}
         </div>
       </div>
     );
@@ -762,56 +1047,103 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
             </div>
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-            <div className="space-y-2">
-              <input
-                type="range"
-                min={1}
-                max={Math.max(totalPages, 1)}
-                step={1}
-                value={Math.min(pageIndex + 1, Math.max(totalPages, 1))}
-                onChange={(event) => updateProgress(Number(event.target.value) - 1)}
-                className="reader-slider w-full"
-                aria-label="Reading progress"
-              />
-            </div>
-
-            <div className="flex items-center gap-2 justify-start lg:justify-end">
-              {canToggleSidebar && (
+          <div className="flex items-center gap-2">
+            {isAudioBook ? (
+              <>
+                {audioSync.isLoaded && (
+                  <>
+                    <button
+                      onClick={audioSync.togglePlayPause}
+                      className="w-7 h-7 flex items-center justify-center rounded-full bg-accent text-white hover:bg-opacity-90 active:scale-95 transition-all flex-shrink-0"
+                      title={audioSync.isPlaying ? 'Pause' : 'Play'}
+                    >
+                      {audioSync.isPlaying ? <Pause size={12} /> : <Play size={12} className="ml-0.5" />}
+                    </button>
+                    <span className="text-[10px] text-text-secondary font-mono tabular-nums flex-shrink-0 whitespace-nowrap">
+                      {formatTime(audioSync.currentTimeMs)}/{formatTime(audioSync.durationMs)}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={audioSync.durationMs || 1}
+                      value={audioSync.currentTimeMs}
+                      onChange={(e) => audioSync.seek(Number(e.target.value))}
+                      className="flex-1 min-w-0 reader-slider"
+                    />
+                    <select
+                      value={audioSync.playbackRate}
+                      onChange={(e) => audioSync.setPlaybackRate(Number(e.target.value))}
+                      className="bg-bg border border-border rounded-md px-1.5 py-1 text-[10px] text-text-secondary focus:outline-none focus:ring-2 focus:ring-accent/20 flex-shrink-0"
+                    >
+                      {[0.5, 0.75, 1, 1.25, 1.5].map((s) => (
+                        <option key={s} value={s}>{s}x</option>
+                      ))}
+                    </select>
+                    <button
+                      onClick={() => { if (isEditing) { setIsEditing(false); setEditTexts({}); } else { setIsEditing(true); } }}
+                      className={`w-6 h-6 rounded-full border border-border flex items-center justify-center text-[9px] font-bold flex-shrink-0 ${isEditing ? 'bg-amber-500 text-white border-amber-500' : 'text-text-secondary hover:bg-bg'}`}
+                      aria-label={isEditing ? 'Exit edit mode' : 'Edit page text'}
+                      title={isEditing ? 'Exit edit mode' : 'Edit'}
+                    >
+                      {isEditing ? '✕' : '✎'}
+                    </button>
+                    <button
+                      onClick={() => srtInputRef.current?.click()}
+                      disabled={isImportingSrt}
+                      className="w-6 h-6 rounded-full border border-border flex items-center justify-center text-text-secondary hover:bg-bg transition-colors disabled:opacity-50 flex-shrink-0"
+                      aria-label="Import SRT subtitles"
+                      title="Import SRT"
+                    >
+                      <span className="text-[7px] font-bold">SRT</span>
+                    </button>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <input
+                  type="range"
+                  min={1}
+                  max={Math.max(totalPages, 1)}
+                  step={1}
+                  value={pageIndex + 1}
+                  onChange={(e) => updateProgress(Number(e.target.value) - 1)}
+                  className="flex-1 min-w-0 reader-slider"
+                  aria-label="Reading progress"
+                />
+                {canToggleSidebar && (
+                  <button
+                    onClick={togglePrimarySidebar}
+                    className={`w-8 h-8 rounded-full border border-border flex items-center justify-center transition-colors ${isSidebarOpen ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
+                    aria-label={isSidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+                  >
+                    {isSidebarOpen ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
+                  </button>
+                )}
                 <button
-                  onClick={togglePrimarySidebar}
-                  className={`w-9 h-9 rounded-full border border-border flex items-center justify-center transition-colors ${isSidebarOpen ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
-                  aria-label={isSidebarOpen ? (tocEntries.length > 0 ? 'Hide outline sidebar' : 'Hide bookmark sidebar') : (tocEntries.length > 0 ? 'Show outline sidebar' : 'Show bookmark sidebar')}
-                  title={tocEntries.length > 0 ? 'Outline' : 'Bookmarks'}
+                  onClick={toggleCurrentPageBookmark}
+                  className={`w-8 h-8 rounded-full border border-border flex items-center justify-center transition-colors ${activeBookmark ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
+                  aria-label={activeBookmark ? 'Remove bookmark' : 'Add bookmark'}
                 >
-                  {isSidebarOpen ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
+                  <Bookmark size={13} fill={activeBookmark ? 'currentColor' : 'none'} />
                 </button>
-              )}
-              <button
-                onClick={toggleCurrentPageBookmark}
-                className={`w-9 h-9 rounded-full border border-border flex items-center justify-center transition-colors ${activeBookmark ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
-                aria-label={activeBookmark ? 'Remove bookmark for current page' : 'Add bookmark for current page'}
-                title={activeBookmark ? 'Bookmarked' : 'Bookmark'}
-              >
-                <Bookmark size={15} fill={activeBookmark ? 'currentColor' : 'none'} />
-              </button>
-              <button
-                onClick={() => updateProgress(pageIndex - 1)}
-                disabled={pageIndex === 0}
-                className="px-4 py-2 rounded-full border border-border text-xs font-bold text-text-secondary disabled:opacity-40 disabled:cursor-not-allowed hover:bg-bg transition-colors flex items-center gap-1"
-              >
-                <ChevronLeft size={14} />
-                Previous
-              </button>
-              <button
-                onClick={() => updateProgress(pageIndex + 1)}
-                disabled={pageIndex >= totalPages - 1}
-                className="px-4 py-2 rounded-full bg-accent text-white text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:bg-opacity-90 transition-colors flex items-center gap-1"
-              >
-                Next
-                <ChevronRight size={14} />
-              </button>
-            </div>
+              </>
+            )}
+            <span className="text-[11px] text-text-muted tabular-nums flex-shrink-0">{pageIndex + 1}/{totalPages}</span>
+            <button
+              onClick={() => updateProgress(pageIndex - 1)}
+              disabled={pageIndex === 0}
+              className="px-2.5 py-1.5 rounded-full border border-border text-[11px] font-bold text-text-secondary disabled:opacity-40 disabled:cursor-not-allowed hover:bg-bg transition-colors flex items-center gap-1 flex-shrink-0"
+            >
+              <ChevronLeft size={12} />
+            </button>
+            <button
+              onClick={() => updateProgress(pageIndex + 1)}
+              disabled={pageIndex >= totalPages - 1}
+              className="px-2.5 py-1.5 rounded-full bg-accent text-white text-[11px] font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:bg-opacity-90 transition-colors flex items-center gap-1 flex-shrink-0"
+            >
+              <ChevronRight size={12} />
+            </button>
           </div>
         </div>
 
@@ -903,20 +1235,82 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
           ) : null}
 
           <div className="flex-1 overflow-y-auto px-6 py-8 md:px-10 md:py-10 lg:px-14 lg:py-12 lg:min-h-[72vh]">
-            <article
-              ref={articleRef}
-              data-page-number={activePage.pageNumber}
-              onMouseUp={handleSelection}
-              className="reader-body max-w-4xl mx-auto font-serif text-[1.45rem] leading-[2.05] text-text-primary selection:bg-accent selection:text-white"
-            >
-              {renderedParagraphs.map((paragraph, index) => (
-                <p key={`${activePage.pageNumber}_${index}`} className="mb-8 last:mb-0">
-                  {sentenceHighlightRegex || highlightRegex
-                    ? tokenizeParagraphCombined(paragraph, sentenceHighlightMap, sentenceHighlightRegex, vocabHighlightMap, highlightRegex, handleVocabHover, handleVocabLeave, handleSentenceHover, handleSentenceLeave)
-                    : paragraph}
-                </p>
-              ))}
-            </article>
+            {isEditing ? (
+              <div className="max-w-4xl mx-auto space-y-5">
+                <textarea
+                  value={editTexts[pageIndex] ?? activePage.text}
+                  onChange={(e) => setEditTexts((prev) => ({ ...prev, [pageIndex]: e.target.value }))}
+                  className="w-full min-h-[50vh] bg-surface border border-border rounded-2xl p-6 font-serif text-[1.2rem] leading-[2] text-text-primary resize-y focus:outline-none focus:border-accent/50"
+                />
+                <div className="flex items-center gap-3 justify-end">
+                  <button
+                    onClick={() => { setIsEditing(false); setEditTexts({}); }}
+                    className="px-5 py-2 rounded-full border border-border text-xs font-bold text-text-secondary hover:bg-bg transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    disabled={isSaving}
+                    onClick={async () => {
+                      setIsSaving(true);
+                      try {
+                        const newText = editTexts[pageIndex] ?? activePage.text;
+                        const updatedPages = content.pages.map((p, i) =>
+                          i === pageIndex ? { ...p, text: newText }
+                            : p,
+                        );
+                        const r = await fetch(`/api/books/${book.id}/pages`, {
+                          method: 'PUT',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ pages: updatedPages }),
+                        });
+                        if (!r.ok) throw new Error('Failed to save');
+                        setContent({ ...content, pages: updatedPages });
+                        setIsEditing(false);
+                        setEditTexts({});
+                      } catch { /* ignore save errors */ }
+                      finally { setIsSaving(false); }
+                    }}
+                    className="px-5 py-2 rounded-full bg-accent text-white text-xs font-bold hover:bg-opacity-90 transition-colors disabled:opacity-50"
+                  >
+                    {isSaving ? 'Saving...' : 'Save'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <article
+                ref={articleRef}
+                data-page-number={activePage.pageNumber}
+                onMouseUp={handleSelection}
+                className="reader-body max-w-4xl mx-auto font-serif text-[1.45rem] leading-[2.05] text-text-primary selection:bg-accent selection:text-white"
+              >
+                {isAudioBook && activePage.words
+                  ? renderedParagraphs.reduce((acc, paragraph, index) => {
+                      const { elements, consumed } = renderAudioParagraph(
+                        paragraph,
+                        activePage.words,
+                        acc.offset,
+                        audioSync.currentTimeMs,
+                        (ms: number) => audioSync.seek(ms),
+                        { highlightMap: vocabHighlightMap, regex: highlightRegex, sentenceMap: sentenceHighlightMap, sentenceRegex: sentenceHighlightRegex, onHover: handleVocabHover, onLeave: handleVocabLeave, onSentenceHover: handleSentenceHover, onSentenceLeave: handleSentenceLeave },
+                      );
+                      acc.elements.push(
+                        <p key={`${activePage.pageNumber}_${index}`} className="mb-8 last:mb-0">
+                          {elements}
+                        </p>,
+                      );
+                      acc.offset += consumed;
+                      return acc;
+                    }, { elements: [] as React.ReactNode[], offset: 0 }).elements
+                  : renderedParagraphs.map((paragraph, index) => (
+                      <p key={`${activePage.pageNumber}_${index}`} className="mb-8 last:mb-0">
+                        {sentenceHighlightRegex || highlightRegex
+                          ? tokenizeParagraphCombined(paragraph, sentenceHighlightMap, sentenceHighlightRegex, vocabHighlightMap, highlightRegex, handleVocabHover, handleVocabLeave, handleSentenceHover, handleSentenceLeave)
+                          : paragraph}
+                      </p>
+                    ))}
+              </article>
+            )}
           </div>
         </div>
       </div>
@@ -993,6 +1387,26 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
           </div>
         </div>
       )}
+      <input
+        ref={srtInputRef}
+        type="file"
+        accept=".srt"
+        className="hidden"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          setIsImportingSrt(true);
+          try {
+            const formData = new FormData();
+            formData.append('srt', file);
+            const r = await fetch(`/api/books/${book.id}/srt`, { method: 'POST', body: formData });
+            if (r.ok) {
+              setRetryCount((c) => c + 1);
+            }
+          } catch { /* ignore */ }
+          finally { setIsImportingSrt(false); }
+        }}
+      />
     </div>
   );
 }

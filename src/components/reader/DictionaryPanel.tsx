@@ -145,6 +145,7 @@ interface DictionaryPanelProps {
   readOnlyFooter?: React.ReactNode;
   subtitle?: React.ReactNode;
   lookupWord?: string;
+  initialResult?: LookupResult | null;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
   zIndexClassName?: string;
@@ -169,6 +170,7 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
     readOnlyFooter,
     subtitle,
     lookupWord,
+    initialResult,
     onMouseEnter,
     onMouseLeave,
     zIndexClassName = 'z-[200]',
@@ -299,19 +301,38 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
   useEffect(() => {
     if (!word) return;
     setEditableWord(word);
-    setDictResults(new Map());
-    setIsAiMode(false);
+    setIsLookupLoading(false);
 
     // Pre-fill userNote from an existing vocab entry for this word+book
     const candidates = (savedVocab ?? []).filter((v) => v.word === word && v.bookId === bookId);
     const existingNote = candidates.find((v) => v.userNote?.trim())?.userNote ?? '';
     setUserNote(existingNote);
 
+    // When readOnly has a pre-built result (e.g. from saved vocab), show it directly
+    if (readOnly && initialResult) {
+      const isAi = initialResult.source === 'ai';
+      setIsAiMode(isAi);
+      setLookupError('');
+      setDictResults((prev) => {
+        const next = new Map(prev);
+        if (isAi) {
+          next.set('__ai__', initialResult);
+        } else {
+          next.set(selectedDictId, initialResult);
+        }
+        return next;
+      });
+      return;
+    }
+
+    setDictResults(new Map());
+    setIsAiMode(false);
+
     const effectiveLookupWord = lookupWord ?? word;
     if (selectedDictId) {
       void performLookup(effectiveLookupWord, 'dictionary', selectedDictId);
     }
-  }, [word, lookupWord, selectedDictId]);
+  }, [word, lookupWord, selectedDictId, readOnly, initialResult]);
 
   useEffect(() => {
     const container = dictPanelRef.current;

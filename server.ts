@@ -38,6 +38,7 @@ const paths: ResolvedPaths = {
   databasePath: path.join(cwd, 'storage', 'lexiread.sqlite'),
   uploadsDir: path.join(cwd, 'storage', 'uploads'),
   parsedDir: path.join(cwd, 'storage', 'parsed'),
+  multimediaDir: path.join(cwd, 'storage', 'multimedia'),
   dictionaryPath: dictionaries[0]?.mdxPath ?? path.join(dataDir, '新法汉.mdx'),
   dictionaries,
   conjugationsPath: path.join(cwd, 'data', 'verbecc_conjugations_complete_full.json'),

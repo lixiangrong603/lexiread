@@ -61,6 +61,7 @@ export class AppStateDatabase {
         cover_color TEXT NOT NULL,
         source_type TEXT,
         content_type TEXT,
+        collection TEXT,
         source_file_name TEXT,
         import_status TEXT,
         import_error TEXT,
@@ -130,27 +131,29 @@ export class AppStateDatabase {
     try { this.database.exec('ALTER TABLE vocab_entries ADD COLUMN matched_term TEXT'); } catch { /* already exists */ }
     try { this.database.exec('ALTER TABLE vocab_entries ADD COLUMN original_word TEXT'); } catch { /* already exists */ }
     try { this.database.exec('ALTER TABLE vocab_entries ADD COLUMN details TEXT'); } catch { /* already exists */ }
+    try { this.database.exec('ALTER TABLE books ADD COLUMN collection TEXT'); } catch { /* already exists */ }
 
     this.selectBooksStatement = this.database.prepare(`
       SELECT id, title, author, language, total_pages, current_page, status, cover_color,
-             source_type, content_type, source_file_name, import_status, import_error, created_at, updated_at
+             source_type, content_type, collection, source_file_name, import_status, import_error, created_at, updated_at
       FROM books ORDER BY updated_at DESC, created_at DESC
     `);
 
     this.selectBookByIdStatement = this.database.prepare(`
       SELECT id, title, author, language, total_pages, current_page, status, cover_color,
-             source_type, content_type, source_file_name, import_status, import_error, created_at, updated_at
+             source_type, content_type, collection, source_file_name, import_status, import_error, created_at, updated_at
       FROM books WHERE id = ?
     `);
 
     this.upsertBookStatement = this.database.prepare(`
       INSERT INTO books (id, title, author, language, total_pages, current_page, status, cover_color,
-        source_type, content_type, source_file_name, import_status, import_error, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        source_type, content_type, collection, source_file_name, import_status, import_error, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title, author = excluded.author, language = excluded.language,
         total_pages = excluded.total_pages, current_page = excluded.current_page, status = excluded.status,
         cover_color = excluded.cover_color, source_type = excluded.source_type, content_type = excluded.content_type,
+        collection = excluded.collection,
         source_file_name = excluded.source_file_name, import_status = excluded.import_status,
         import_error = excluded.import_error, created_at = excluded.created_at, updated_at = excluded.updated_at
     `);
@@ -490,6 +493,11 @@ export class AppStateDatabase {
     this.upsertBook(book);
   }
 
+  getBookById(bookId: string): Book | null {
+    const row = this.selectBookByIdStatement.get(bookId) as Record<string, unknown> | undefined;
+    return row ? mapBookRow(row) : null;
+  }
+
   getSetting(key: string): string | null {
     const row = this.getSettingStatement.get(key) as { value: string } | undefined;
     return row?.value ?? null;
@@ -556,9 +564,10 @@ function mapBookRow(row: Record<string, unknown>): Book {
     status: row.status === 'finished' || row.status === 'paused' ? row.status : 'reading',
     coverColor: String(row.cover_color),
     sourceType: row.source_type === 'imported' ? 'imported' : row.source_type === 'manual' ? 'manual' : undefined,
-    contentType: row.content_type === 'PDF' || row.content_type === 'EPUB' ? row.content_type : undefined,
+    contentType: row.content_type === 'PDF' || row.content_type === 'EPUB' || row.content_type === 'AUDIO' || row.content_type === 'VIDEO' ? row.content_type as Book['contentType'] : undefined,
+    collection: row.collection ? String(row.collection) : undefined,
     sourceFileName: row.source_file_name ? String(row.source_file_name) : undefined,
-    importStatus: row.import_status === 'ready' || row.import_status === 'failed' ? row.import_status : undefined,
+    importStatus: row.import_status === 'ready' || row.import_status === 'failed' || row.import_status === 'processing' ? row.import_status as Book['importStatus'] : undefined,
     importError: row.import_error ? String(row.import_error) : undefined,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -610,6 +619,7 @@ function serializeBook(book: Book) {
   return [
     book.id, book.title, book.author, book.language, book.totalPages, book.currentPage,
     book.status, book.coverColor, book.sourceType ?? null, book.contentType ?? null,
+    book.collection ?? null,
     book.sourceFileName ?? null, book.importStatus ?? null, book.importError ?? null,
     book.createdAt, book.updatedAt,
   ] as const;
@@ -642,6 +652,7 @@ export const readPersistedAppState = () => defaultDb.readPersistedAppState();
 export const replacePersistedAppState = (nextState: PersistedAppState) => defaultDb.replacePersistedAppState(nextState);
 export const mergePersistedAppState = (nextState: PersistedAppState) => defaultDb.mergePersistedAppState(nextState);
 export const persistImportedBook = (book: Book) => defaultDb.persistImportedBook(book);
+export const getBookById = (bookId: string) => defaultDb.getBookById(bookId);
 export const getSetting = (key: string) => defaultDb.getSetting(key);
 export const setSetting = (key: string, value: string) => defaultDb.setSetting(key, value);
 export const getTranslationsForBook = (bookId?: string) => defaultDb.getTranslationsForBook(bookId);

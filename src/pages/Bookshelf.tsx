@@ -1,11 +1,13 @@
 import { useEffect, useState, useMemo, type FormEvent } from 'react';
 import { useApp } from '../context/AppContext';
 import { PageWrapper } from '../components/layout/PageWrapper';
-import { Plus, X, Search, Upload, Loader2, Trash2 } from 'lucide-react';
+import { Plus, X, Search, Upload, Loader2, Trash2, FolderOpen, Pencil, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx } from 'clsx';
 import { Book } from '../types';
 import { Link } from 'react-router-dom';
+
+const UNCATEGORIZED_FILTER = '__uncategorized__';
 
 export default function Bookshelf() {
   const { state, dispatch } = useApp();
@@ -16,18 +18,37 @@ export default function Bookshelf() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [importError, setImportError] = useState('');
+  const [activeCollection, setActiveCollection] = useState<string | null>(null);
+  const [isCollectionDialogOpen, setIsCollectionDialogOpen] = useState(false);
+  const [editingCollection, setEditingCollection] = useState<string | null>(null);
+  const [collectionName, setCollectionName] = useState('');
+  const [collectionError, setCollectionError] = useState('');
+  const [openCollectionMenu, setOpenCollectionMenu] = useState<string | null>(null);
+  const [createdCollectionNames, setCreatedCollectionNames] = useState<string[]>([]);
 
   const [importForm, setImportForm] = useState({
     title: '',
     author: '',
     language: 'FR' as 'EN' | 'FR',
+    collection: '',
     file: null as File | null,
+    srtFile: null as File | null,
   });
+
+  const collections = useMemo(() => {
+    const set = new Set<string>(createdCollectionNames);
+    for (const book of state.books) {
+      if (book.collection && book.collection.trim()) {
+        set.add(book.collection.trim());
+      }
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [state.books, createdCollectionNames]);
 
   const handleImportBook = async (e: FormEvent) => {
     e.preventDefault();
     if (!importForm.file) {
-      setImportError('Please choose a PDF or EPUB file first.');
+      setImportError('Please choose a supported file first.');
       return;
     }
 
@@ -42,6 +63,9 @@ export default function Bookshelf() {
     if (importForm.author.trim()) {
       formData.append('author', importForm.author.trim());
     }
+    if (importForm.collection.trim()) {
+      formData.append('collection', importForm.collection.trim());
+    }
 
     try {
       const response = await fetch('/api/books/import', {
@@ -49,13 +73,31 @@ export default function Bookshelf() {
         body: formData,
       });
       const payload = await response.json();
+      const bookWithCollection = importForm.collection.trim()
+        ? { ...payload.book as Book, collection: importForm.collection.trim() }
+        : (payload.book as Book);
+
       if (!response.ok) {
+        if (payload.book) {
+          dispatch({ type: 'ADD_BOOK', payload: bookWithCollection });
+          setIsModalOpen(false);
+          setImportForm({ title: '', author: '', language: 'FR', collection: '', file: null, srtFile: null });
+        }
         throw new Error(payload.error || 'Import failed.');
       }
 
-      dispatch({ type: 'ADD_BOOK', payload: payload.book as Book });
+      dispatch({ type: 'ADD_BOOK', payload: bookWithCollection });
+
+      const bookId = payload.book.id;
+      const contentType = payload.book.contentType as string;
+      if (importForm.srtFile && bookId && (contentType === 'AUDIO' || contentType === 'VIDEO')) {
+        const srtData = new FormData();
+        srtData.append('srt', importForm.srtFile);
+        await fetch(`/api/books/${bookId}/srt`, { method: 'POST', body: srtData });
+      }
+
       setIsModalOpen(false);
-      setImportForm({ title: '', author: '', language: 'FR', file: null });
+      setImportForm({ title: '', author: '', language: 'FR', collection: '', file: null, srtFile: null });
     } catch (error) {
       setImportError(error instanceof Error ? error.message : 'Import failed.');
     } finally {
@@ -63,10 +105,20 @@ export default function Bookshelf() {
     }
   };
 
-  const filteredBooks = useMemo(() => state.books.filter(b =>
-    b.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    b.author.toLowerCase().includes(searchQuery.toLowerCase())
-  ), [state.books, searchQuery]);
+  const filteredBooks = useMemo(() => {
+    let books = state.books;
+    if (activeCollection !== null) {
+      if (activeCollection === UNCATEGORIZED_FILTER) {
+        books = books.filter(b => !b.collection || !b.collection.trim());
+      } else {
+        books = books.filter(b => b.collection === activeCollection);
+      }
+    }
+    return books.filter(b =>
+      b.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      b.author.toLowerCase().includes(searchQuery.toLowerCase())
+    );
+  }, [state.books, searchQuery, activeCollection]);
 
   useEffect(() => {
     if (!bookToDelete) {
@@ -83,6 +135,17 @@ export default function Bookshelf() {
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
   }, [bookToDelete, isDeleting]);
+
+  useEffect(() => {
+    if (!openCollectionMenu) return;
+    const handleClick = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest('[data-collection-menu]')) {
+        setOpenCollectionMenu(null);
+      }
+    };
+    window.addEventListener('click', handleClick);
+    return () => window.removeEventListener('click', handleClick);
+  }, [openCollectionMenu]);
 
   const handleDeleteBook = async () => {
     if (!bookToDelete) {
@@ -110,12 +173,85 @@ export default function Bookshelf() {
     }
   };
 
+  const openCreateCollection = () => {
+    setEditingCollection(null);
+    setCollectionName('');
+    setCollectionError('');
+    setIsCollectionDialogOpen(true);
+  };
+
+  const openRenameCollection = (name: string) => {
+    setEditingCollection(name);
+    setCollectionName(name);
+    setCollectionError('');
+    setIsCollectionDialogOpen(true);
+  };
+
+  const saveCollection = () => {
+    const trimmed = collectionName.trim();
+    if (!trimmed) {
+      setCollectionError('Collection name cannot be empty.');
+      return;
+    }
+    if (!editingCollection && collections.includes(trimmed)) {
+      setCollectionError('A collection with this name already exists.');
+      return;
+    }
+    if (editingCollection && editingCollection !== trimmed && collections.includes(trimmed)) {
+      setCollectionError('A collection with this name already exists.');
+      return;
+    }
+
+    if (editingCollection) {
+      const updatedBooks = state.books.map(b =>
+        b.collection === editingCollection ? { ...b, collection: trimmed, updatedAt: new Date().toISOString() } : b
+      );
+      dispatch({ type: 'SET_BOOKS', payload: updatedBooks });
+      setCreatedCollectionNames(prev =>
+        prev.map(n => n === editingCollection ? trimmed : n)
+      );
+      if (activeCollection === editingCollection) {
+        setActiveCollection(trimmed);
+      }
+    } else {
+      setCreatedCollectionNames(prev => [...prev.filter(n => n !== trimmed), trimmed]);
+    }
+
+    setIsCollectionDialogOpen(false);
+    setEditingCollection(null);
+    setCollectionName('');
+    setCollectionError('');
+  };
+
+  const deleteCollection = (name: string) => {
+    const updatedBooks = state.books.map(b =>
+      b.collection === name ? { ...b, collection: undefined, updatedAt: new Date().toISOString() } : b
+    );
+    dispatch({ type: 'SET_BOOKS', payload: updatedBooks });
+    setCreatedCollectionNames(prev => prev.filter(n => n !== name));
+    if (activeCollection === name) {
+      setActiveCollection(null);
+    }
+  };
+
+  const assignBookToCollection = (bookId: string, collection: string | null) => {
+    const book = state.books.find(b => b.id === bookId);
+    if (!book) return;
+    const updatedBook = {
+      ...book,
+      collection: collection || undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    dispatch({ type: 'UPDATE_BOOK', payload: updatedBook });
+    setOpenCollectionMenu(null);
+  };
+
   return (
     <PageWrapper title="My Bookshelf" subtitle="Manage your reading list">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
         <div className="relative flex-1 max-w-md">
           <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted" size={18} />
-          <input 
+          <input
             type="text"
             placeholder="Find a masterpiece..."
             className="w-full pl-12 pr-4 py-3 bg-surface border border-border rounded-2xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium text-sm shadow-sm"
@@ -123,7 +259,7 @@ export default function Bookshelf() {
             onChange={(e) => setSearchQuery(e.target.value)}
           />
         </div>
-        <button 
+        <button
           onClick={() => setIsModalOpen(true)}
           className="bg-accent text-white px-8 py-3 rounded-full font-bold shadow-sm hover:bg-opacity-90 active:scale-95 transition-all flex items-center justify-center gap-2"
         >
@@ -132,71 +268,201 @@ export default function Bookshelf() {
         </button>
       </div>
 
+      {/* Collection filter bar */}
+      <div className="flex items-center gap-2 mb-6 overflow-x-auto pb-1 scrollbar-hide">
+        <button
+          onClick={() => setActiveCollection(null)}
+          className={clsx(
+            'flex-shrink-0 px-4 py-2 rounded-full text-xs font-bold transition-all border',
+            activeCollection === null
+              ? 'bg-accent text-white border-accent'
+              : 'bg-surface text-text-secondary border-border hover:bg-bg'
+          )}
+        >
+          All
+        </button>
+        <button
+          onClick={() => setActiveCollection(UNCATEGORIZED_FILTER)}
+          className={clsx(
+            'flex-shrink-0 px-4 py-2 rounded-full text-xs font-bold transition-all border',
+            activeCollection === UNCATEGORIZED_FILTER
+              ? 'bg-accent text-white border-accent'
+              : 'bg-surface text-text-secondary border-border hover:bg-bg'
+          )}
+        >
+          Uncategorized
+        </button>
+        {collections.map((col) => (
+          <div key={col} className="flex-shrink-0 relative group">
+            <button
+              onClick={() => setActiveCollection(col)}
+              className={clsx(
+                'px-4 py-2 rounded-full text-xs font-bold transition-all border flex items-center gap-1.5',
+                activeCollection === col
+                  ? 'bg-accent text-white border-accent'
+                  : 'bg-surface text-text-secondary border-border hover:bg-bg'
+              )}
+            >
+              <FolderOpen size={12} />
+              {col}
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                openRenameCollection(col);
+              }}
+              className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-bg border border-border text-text-muted hover:text-accent hover:border-accent items-center justify-center hidden group-hover:flex transition-all"
+              title="Rename collection"
+            >
+              <Pencil size={9} />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                deleteCollection(col);
+              }}
+              className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-bg border border-border text-text-muted hover:text-red-500 hover:border-red-300 items-center justify-center hidden group-hover:flex transition-all"
+              title="Delete collection"
+            >
+              <X size={9} />
+            </button>
+          </div>
+        ))}
+        <button
+          onClick={openCreateCollection}
+          className="flex-shrink-0 w-9 h-9 rounded-full border border-dashed border-border text-text-muted hover:text-accent hover:border-accent flex items-center justify-center transition-all"
+          title="New collection"
+        >
+          <Plus size={16} />
+        </button>
+      </div>
+
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
         {filteredBooks.map((book) => (
-          <Link key={book.id} to={`/books/${book.id}`} className="group">
-            <motion.div 
-              whileHover={{ y: -5 }}
-              className="flex flex-col h-full"
-            >
-              <div 
-                className="aspect-[3/4] rounded-lg shadow-sm mb-2 relative overflow-hidden flex flex-col items-center justify-end p-3 sm:p-4 text-center transition-all group-hover:shadow-lg group-hover:-rotate-1"
-                style={{ backgroundColor: book.coverColor }}
+          <div key={book.id} className="group relative">
+            <Link to={`/books/${book.id}`}>
+              <motion.div
+                whileHover={{ y: -5 }}
+                className="flex flex-col h-full"
               >
-                {book.sourceType === 'imported' ? (
-                  <span className="absolute left-2 top-2 px-1.5 py-0.5 rounded-full bg-[var(--color-surface-overlay)] text-[8px] font-bold uppercase tracking-[0.14em] text-text-primary">
-                    {book.contentType}
-                  </span>
-                ) : null}
-                <div className="absolute top-0 right-0 flex items-center gap-1 p-2">
-                  <span className={clsx(
-                    "px-1.5 py-0.5 rounded-full text-[8px] font-bold text-white shadow-sm",
-                    book.language === 'EN' ? "bg-en" : "bg-fr"
-                  )}>
-                    {book.language}
-                  </span>
+                <div
+                  className="aspect-[3/4] rounded-lg shadow-sm mb-2 relative overflow-hidden flex flex-col items-center justify-end p-3 sm:p-4 text-center transition-all group-hover:shadow-lg group-hover:-rotate-1"
+                  style={{ backgroundColor: book.coverColor }}
+                >
+                  {book.sourceType === 'imported' ? (
+                    <span className="absolute left-2 top-2 px-1.5 py-0.5 rounded-full bg-[var(--color-surface-overlay)] text-[8px] font-bold uppercase tracking-[0.14em] text-text-primary">
+                      {book.contentType}
+                    </span>
+                  ) : null}
+                  <div className="absolute top-0 right-0 flex items-center gap-1 p-2">
+                    <span className={clsx(
+                      "px-1.5 py-0.5 rounded-full text-[8px] font-bold text-white shadow-sm",
+                      book.language === 'EN' ? "bg-en" : "bg-fr"
+                    )}>
+                      {book.language}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setDeleteError('');
+                        setBookToDelete(book);
+                      }}
+                      className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--color-surface-overlay)] text-text-muted shadow-sm transition-colors hover:bg-red-500/10 hover:text-red-500"
+                      aria-label={`Delete ${book.title}`}
+                      title="Delete Book"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                  {book.collection ? (
+                    <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded-full bg-[var(--color-surface-overlay)] text-[7px] font-bold uppercase tracking-[0.12em] text-text-secondary truncate max-w-[60%]">
+                      {book.collection}
+                    </span>
+                  ) : null}
+                  <p className="font-serif text-[9px] italic text-black/80 mb-1 truncate w-full">{book.author}</p>
+                  <h3 className="font-serif font-bold text-black text-sm leading-tight line-clamp-3 mb-1.5">
+                    {book.title}
+                  </h3>
+                  <div className="w-full bg-black/20 h-1 rounded-full overflow-hidden">
+                    <div
+                      className="bg-black/60 h-full transition-all duration-700"
+                      style={{ width: `${(book.currentPage / book.totalPages) * 100}%` }}
+                    />
+                  </div>
+                </div>
+              </motion.div>
+            </Link>
+            {/* Collection assignment button */}
+            <div className="absolute bottom-3 right-1 z-10" data-collection-menu>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setOpenCollectionMenu(openCollectionMenu === book.id ? null : book.id);
+                }}
+                className="w-6 h-6 rounded-full bg-surface border border-border text-text-muted hover:text-accent hover:border-accent flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all shadow-sm"
+                title="Move to collection"
+              >
+                <FolderOpen size={10} />
+              </button>
+              {openCollectionMenu === book.id && (
+                <div className="absolute bottom-8 right-0 w-40 bg-surface border border-border rounded-2xl shadow-xl p-1.5 z-20">
                   <button
-                    type="button"
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setDeleteError('');
-                      setBookToDelete(book);
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      assignBookToCollection(book.id, null);
                     }}
-                    className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--color-surface-overlay)] text-text-muted shadow-sm transition-colors hover:bg-red-500/10 hover:text-red-500"
-                    aria-label={`Delete ${book.title}`}
-                    title="Delete Book"
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-text-secondary hover:bg-bg transition-colors"
                   >
-                    <Trash2 size={11} />
+                    No collection
                   </button>
+                  {collections.map((col) => (
+                    <button
+                      key={col}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        assignBookToCollection(book.id, col);
+                      }}
+                      className={clsx(
+                        'w-full text-left px-3 py-2 rounded-xl text-xs font-medium transition-colors',
+                        book.collection === col ? 'text-accent bg-accent/5' : 'text-text-secondary hover:bg-bg'
+                      )}
+                    >
+                      {col}
+                    </button>
+                  ))}
                 </div>
-                <p className="font-serif text-[9px] italic text-black/80 mb-1 truncate w-full">{book.author}</p>
-                <h3 className="font-serif font-bold text-black text-sm leading-tight line-clamp-3 mb-1.5">
-                  {book.title}
-                </h3>
-                <div className="w-full bg-black/20 h-1 rounded-full overflow-hidden">
-                  <div 
-                    className="bg-black/60 h-full transition-all duration-700"
-                    style={{ width: `${(book.currentPage / book.totalPages) * 100}%` }}
-                  />
-                </div>
-              </div>
-            </motion.div>
-          </Link>
+              )}
+            </div>
+          </div>
         ))}
       </div>
 
+      {filteredBooks.length === 0 && (
+        <div className="py-20 text-center">
+          <p className="text-text-muted text-sm font-medium">
+            {activeCollection ? 'No books in this collection yet.' : 'Your bookshelf is empty. Import a book to get started.'}
+          </p>
+        </div>
+      )}
+
+      {/* Import Modal */}
       <AnimatePresence>
         {isModalOpen && (
           <div className="fixed inset-0 z-[100] flex items-center justify-center p-6">
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className="absolute inset-0 bg-black/20 backdrop-blur-sm"
               onClick={() => setIsModalOpen(false)}
             />
-            <motion.div 
+            <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
@@ -215,14 +481,31 @@ export default function Bookshelf() {
                   <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">File</label>
                   <label className="w-full px-4 py-4 bg-bg border border-dashed border-border rounded-xl flex items-center gap-3 text-sm text-text-secondary cursor-pointer hover:border-accent/60 transition-colors">
                     <Upload size={18} className="text-accent" />
-                    <span className="font-medium truncate">{importForm.file ? importForm.file.name : 'Choose a PDF or EPUB file'}</span>
+                    <span className="font-medium truncate">{importForm.file ? importForm.file.name : 'Choose a PDF, EPUB, audio or video file'}</span>
                     <input
                       type="file"
-                      accept=".pdf,.epub"
+                      accept=".pdf,.epub,.mp3,.wav,.ogg,.m4a,.flac,.mp4,.webm,.mov"
                       className="hidden"
                       onChange={(event) => {
                         const file = event.target.files?.[0] ?? null;
                         setImportForm((prev) => ({ ...prev, file }));
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Subtitles / SRT (optional)</label>
+                  <label className="w-full px-4 py-3 bg-bg border border-dashed border-border rounded-xl flex items-center gap-3 text-sm text-text-muted cursor-pointer hover:border-accent/60 transition-colors">
+                    <Upload size={16} />
+                    <span className="font-medium truncate text-xs">{importForm.srtFile ? importForm.srtFile.name : 'Attach .srt subtitle file'}</span>
+                    <input
+                      type="file"
+                      accept=".srt"
+                      className="hidden"
+                      onChange={(event) => {
+                        const srtFile = event.target.files?.[0] ?? null;
+                        setImportForm((prev) => ({ ...prev, srtFile }));
                       }}
                     />
                   </label>
@@ -262,6 +545,30 @@ export default function Bookshelf() {
                   </select>
                 </div>
 
+                <div>
+                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Collection (optional)</label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      className="flex-1 px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
+                      value={importForm.collection}
+                      onChange={(event) => setImportForm((prev) => ({ ...prev, collection: event.target.value }))}
+                    >
+                      <option value="">No collection</option>
+                      {collections.map((col) => (
+                        <option key={col} value={col}>{col}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={openCreateCollection}
+                      className="w-9 h-9 rounded-full border border-dashed border-border text-text-muted hover:text-accent hover:border-accent flex items-center justify-center transition-all flex-shrink-0"
+                      title="New collection"
+                    >
+                      <Plus size={16} />
+                    </button>
+                  </div>
+                </div>
+
                 {importError ? (
                   <p className="text-xs text-red-500 font-medium">{importError}</p>
                 ) : null}
@@ -280,6 +587,86 @@ export default function Bookshelf() {
         )}
       </AnimatePresence>
 
+      {/* Collection Create/Rename Dialog */}
+      <AnimatePresence>
+        {isCollectionDialogOpen && (
+          <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 sm:p-6">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="absolute inset-0 bg-black/20 backdrop-blur-sm"
+              onClick={() => {
+                setIsCollectionDialogOpen(false);
+                setEditingCollection(null);
+                setCollectionError('');
+              }}
+            />
+            <motion.div
+              initial={{ scale: 0.96, opacity: 0, y: 8 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.96, opacity: 0, y: 8 }}
+              className="relative z-10 w-full max-w-sm rounded-3xl border border-border bg-surface p-7 shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mb-5 flex items-center justify-between gap-4">
+                <h2 className="font-serif text-xl font-bold text-text-primary">
+                  {editingCollection ? 'Rename Collection' : 'New Collection'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsCollectionDialogOpen(false);
+                    setEditingCollection(null);
+                    setCollectionError('');
+                  }}
+                  className="text-text-muted hover:text-text-primary transition-colors"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <input
+                type="text"
+                value={collectionName}
+                onChange={(e) => setCollectionName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') saveCollection(); }}
+                className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium text-sm"
+                placeholder="Collection name"
+                autoFocus
+              />
+
+              {collectionError ? (
+                <p className="mt-3 text-xs text-red-500 font-medium">{collectionError}</p>
+              ) : null}
+
+              <div className="mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsCollectionDialogOpen(false);
+                    setEditingCollection(null);
+                    setCollectionError('');
+                  }}
+                  className="rounded-full border border-border bg-bg px-5 py-2.5 text-sm font-semibold text-text-secondary transition-colors hover:bg-surface"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={saveCollection}
+                  className="rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent/90 inline-flex items-center justify-center gap-1.5"
+                >
+                  <Check size={15} />
+                  {editingCollection ? 'Save' : 'Create'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Delete Confirmation Dialog */}
       <AnimatePresence>
         {bookToDelete ? (
           <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 sm:p-6">

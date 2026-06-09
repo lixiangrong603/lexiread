@@ -9,3 +9,16 @@ coverage/
 storage/
 dist-electron/
 release/
+
+# Large binaries - not suitable for git
+ffmpeg/
+*.exe
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db

@@ -106,6 +106,7 @@ export function SavedVocabLookupPanel({
       panelLeft={position.left}
       onClose={onClose}
       readOnly
+      initialResult={initialResult}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       zIndexClassName={zIndexClassName}

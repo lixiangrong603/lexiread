@@ -198,12 +198,23 @@ export default function BookDetail() {
         
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-3 mb-6">
-            <span className={clsx(
-              "px-3 py-1 rounded-full text-[10px] font-bold text-white uppercase tracking-widest shadow-sm",
-              book.language === 'EN' ? "bg-en" : "bg-fr"
-            )}>
+            <button
+              type="button"
+              onClick={() => {
+                const nextLang = book.language === 'EN' ? 'FR' as const : 'EN' as const;
+                dispatch({
+                  type: 'UPDATE_BOOK',
+                  payload: { ...book, language: nextLang, updatedAt: new Date().toISOString() },
+                });
+              }}
+              className={clsx(
+                "px-3 py-1 rounded-full text-[10px] font-bold text-white uppercase tracking-widest shadow-sm hover:opacity-80 active:scale-95 transition-all cursor-pointer",
+                book.language === 'EN' ? "bg-en" : "bg-fr"
+              )}
+              title="Click to switch language"
+            >
               {book.language === 'EN' ? 'English' : 'French'}
-            </span>
+            </button>
             <span className="text-text-muted text-[10px] font-bold uppercase tracking-widest flex items-center gap-1.5 bg-surface px-3 py-1 rounded-full border border-border">
               <Calendar size={12} />
               Book Added {new Date(book.createdAt).toLocaleDateString()}

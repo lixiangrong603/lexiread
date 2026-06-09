@@ -13,8 +13,8 @@
   --color-accent: #2D5016;
   --color-accent-light: #EBF3E1;
   --color-text-primary: #1A1A1A;
-  --color-text-secondary: #6B6560;
-  --color-text-muted: #A89F97;
+  --color-text-secondary: #6A6A6A;
+  --color-text-muted: #A0A0A0;
   --color-en: #3B5BDB;
   --color-fr: #C92A2A;
   --color-reader-sidebar: #FCFAF6;
@@ -25,22 +25,22 @@
 
 /* ── Dark mode variable overrides ── */
 html.dark {
-  --color-bg: #1C1917;
-  --color-surface: #262220;
-  --color-surface-raised: #312B28;
-  --color-surface-overlay: rgba(49, 43, 40, 0.9);
-  --color-border: #3D3530;
+  --color-bg: #1E1E1E;
+  --color-surface: #2A2A2A;
+  --color-surface-raised: #333333;
+  --color-surface-overlay: rgba(30, 30, 30, 0.92);
+  --color-border: #3E3E3E;
   --color-accent: #68A832;
   --color-accent-light: #1E2F10;
-  --color-text-primary: #EDE8E3;
-  --color-text-secondary: #A89F97;
-  --color-text-muted: #6B6560;
+  --color-text-primary: #E1E1E1;
+  --color-text-secondary: #A0A0A0;
+  --color-text-muted: #6A6A6A;
   --color-en: #7B9CEB;
   --color-fr: #E07070;
-  --color-reader-sidebar: #211d1a;
-  --color-reader-canvas: #181513;
-  --color-reader-panel: #24201d;
-  --color-reader-paper: #F3EDE3;
+  --color-reader-sidebar: #222222;
+  --color-reader-canvas: #1A1A1A;
+  --color-reader-panel: #282828;
+  --color-reader-paper: #D8D8D8;
 }
 
 @layer base {
@@ -480,7 +480,7 @@ html.dark {
 
   /* similar phonetics */
   .dict-html .cont-similar-yinbiao {
-    color: #A89F97;
+    color: #A0A0A0;
   }
 
   /* vocab highlight in reader */
@@ -540,6 +540,23 @@ html.dark {
 
   .sentence-highlight-inline:hover {
     text-decoration-color: #a52820;
+  }
+
+  .word-timed {
+    transition: background-color 0.15s ease, color 0.15s ease;
+    border-radius: 2px;
+    cursor: pointer;
+  }
+
+  .word-active {
+    background-color: var(--color-accent);
+    color: #fff;
+    border-radius: 3px;
+  }
+
+  .word-active.vocab-highlight {
+    background-color: var(--color-accent);
+    color: #fff;
   }
 
   /* hide UI-only elements */
@@ -817,19 +834,19 @@ html.dark {
 
   /* ── Dark mode component overrides ── */
   html.dark .dict-html {
-    color: #EDE8E3;
+    color: #E1E1E1;
   }
   html.dark .dict-html .words {
     color: #7DC44A;
   }
   html.dark .dict-html .words-yinbiao span {
-    color: #A89F97;
+    color: #A0A0A0;
   }
   html.dark .dict-html .cont-pos {
     color: #D4845A;
   }
   html.dark .dict-html .cont-number {
-    color: #A89F97;
+    color: #A0A0A0;
   }
   html.dark .dict-html .cont-exam-sub {
     border-left-color: #3D5828;
@@ -839,17 +856,17 @@ html.dark {
   }
   html.dark .dict-html .cont-exam-trans,
   html.dark .dict-html .cont-exam-trans-inline {
-    color: #A89F97;
+    color: #A0A0A0;
   }
   html.dark .dict-html .cont-title-pre {
-    color: #A89F97;
+    color: #A0A0A0;
   }
   html.dark .dict-html .mainphrase .cont-example {
     color: #7DC44A;
   }
   html.dark .dict-html .content-verb {
-    border-color: #3D3530;
-    background: #262220;
+    border-color: #3E3E3E;
+    background: #2A2A2A;
   }
   html.dark .dict-html .cont-verb-title {
     color: #7DC44A;
@@ -869,7 +886,7 @@ html.dark {
     color: #7DC44A;
   }
   html.dark .dict-html .cont-similar-yinbiao {
-    color: #6B6560;
+    color: #6A6A6A;
   }
 
   html.dark .dict-html--lerobert-dixel > div:first-child > b:first-of-type,
@@ -881,7 +898,7 @@ html.dark {
   html.dark .dict-html--lerobert-dixel > div:first-child > span:first-of-type,
   html.dark .dict-html--lerobert-dixel font[color="#555555"],
   html.dark .dict-html--lerobert-dixel font[size="2"] {
-    color: #A89F97;
+    color: #A0A0A0;
   }
 
   html.dark .dict-html--lerobert-dixel > div:first-child > div:not([align="center"]) {
@@ -905,11 +922,11 @@ html.dark {
   html.dark .dict-html--yinghan-dacidian .pr,
   html.dark .dict-html--yinghan-dacidian .eg,
   html.dark .dict-html--yinghan-dacidian .etym {
-    color: #A89F97;
+    color: #A0A0A0;
   }
 
   html.dark .dict-html--yinghan-dacidian .hg {
-    border-bottom-color: #3D3530;
+    border-bottom-color: #3E3E3E;
   }
 
   html.dark .dict-html--yinghan-dacidian .pos,
@@ -923,7 +940,7 @@ html.dark {
   }
 
   html.dark .dict-html--yinghan-dacidian .etym {
-    background: #262220;
+    background: #2A2A2A;
   }
 
   html.dark .vocab-highlight {
@@ -946,6 +963,16 @@ html.dark {
   html.dark .sentence-highlight:hover {
     background: transparent;
     text-decoration-color: #ff8d85;
+  }
+
+  html.dark .word-active {
+    background-color: #68A832;
+    color: #1E1E1E;
+  }
+
+  html.dark .word-active.vocab-highlight {
+    background-color: #68A832;
+    color: #1E1E1E;
   }
 
   html.dark .sentence-highlight-jump {
@@ -971,26 +998,26 @@ html.dark {
   }
 
   html.dark .reader-floating-controls__panel {
-    border-color: #3D3530;
+    border-color: #3E3E3E;
     background: rgba(38, 34, 32, 0.9);
     box-shadow: 0 20px 40px rgba(0, 0, 0, 0.38);
   }
 
   html.dark .reader-floating-controls__button {
-    background: #312B28;
-    border-color: #3D3530;
-    color: #A89F97;
+    background: #333333;
+    border-color: #3E3E3E;
+    color: #A0A0A0;
   }
 
   html.dark .reader-floating-controls__button:hover {
-    background: #1C1917;
-    color: #EDE8E3;
+    background: #1E1E1E;
+    color: #E1E1E1;
   }
 
   html.dark .reader-floating-controls__button.is-active {
     background: #68A832;
     border-color: #68A832;
-    color: #1C1917;
+    color: #1E1E1E;
     box-shadow: 0 12px 24px rgba(104, 168, 50, 0.24);
   }
 
@@ -999,13 +1026,13 @@ html.dark {
   }
   html.dark .reader-slider::-webkit-slider-thumb {
     background: #68A832;
-    border-color: #262220;
+    border-color: #2A2A2A;
   }
   html.dark .reader-slider::-moz-range-track {
     background: linear-gradient(90deg, #1E2F10 0%, #2A3D18 100%);
   }
   html.dark .reader-slider::-moz-range-thumb {
     background: #68A832;
-    border-color: #262220;
+    border-color: #2A2A2A;
   }
 }

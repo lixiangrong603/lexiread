@@ -6,33 +6,53 @@ import { useTheme } from '../../context/ThemeContext';
 import { useApp } from '../../context/AppContext';
 
 function SettingsModal({ onClose }: { onClose: () => void }) {
-  const [hasKey, setHasKey] = useState(false);
-  const [newKey, setNewKey] = useState('');
-  const [showKey, setShowKey] = useState(false);
+  const [hasDeepseekKey, setHasDeepseekKey] = useState(false);
+  const [newDeepseekKey, setNewDeepseekKey] = useState('');
+  const [showDeepseekKey, setShowDeepseekKey] = useState(false);
+  const [hasAzureSpeechKey, setHasAzureSpeechKey] = useState(false);
+  const [newAzureKey, setNewAzureKey] = useState('');
+  const [showAzureKey, setShowAzureKey] = useState(false);
+  const [newAzureRegion, setNewAzureRegion] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
 
   useEffect(() => {
     fetch('/api/settings')
       .then((r) => r.json())
-      .then((d: { hasDeepseekKey?: boolean }) => setHasKey(Boolean(d.hasDeepseekKey)))
+      .then((d: { hasDeepseekKey?: boolean; hasAzureSpeechKey?: boolean; azureSpeechRegion?: string }) => {
+        setHasDeepseekKey(Boolean(d.hasDeepseekKey));
+        setHasAzureSpeechKey(Boolean(d.hasAzureSpeechKey));
+        if (d.azureSpeechRegion) setNewAzureRegion(d.azureSpeechRegion);
+      })
       .catch(() => {});
   }, []);
 
   const handleSave = async () => {
-    if (!newKey.trim()) return;
+    if (!newDeepseekKey.trim() && !newAzureKey.trim() && !newAzureRegion.trim()) return;
     setIsSaving(true);
     setSaveMsg('');
     try {
+      const body: Record<string, string> = {};
+      if (newDeepseekKey.trim()) body.deepseekKey = newDeepseekKey.trim();
+      if (newAzureKey.trim()) body.azureSpeechKey = newAzureKey.trim();
+      if (newAzureRegion.trim()) body.azureSpeechRegion = newAzureRegion.trim();
+
       const r = await fetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deepseekKey: newKey.trim() }),
+        body: JSON.stringify(body),
       });
       if (!r.ok) throw new Error('Failed to save');
-      setHasKey(true);
-      setNewKey('');
-      setSaveMsg('API key saved successfully.');
+      const data = await r.json() as { hasDeepseekKey?: boolean; hasAzureSpeechKey?: boolean };
+      if (newDeepseekKey.trim()) {
+        setHasDeepseekKey(Boolean(data.hasDeepseekKey));
+        setNewDeepseekKey('');
+      }
+      if (newAzureKey.trim()) {
+        setHasAzureSpeechKey(Boolean(data.hasAzureSpeechKey));
+        setNewAzureKey('');
+      }
+      setSaveMsg('Settings saved successfully.');
     } catch {
       setSaveMsg('Failed to save. Please try again.');
     } finally {
@@ -57,36 +77,72 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
               DeepSeek API Key
             </label>
             <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-border bg-bg mb-3">
-              <span className={`w-2 h-2 rounded-full flex-shrink-0 ${hasKey ? 'bg-green-500' : 'bg-red-400'}`} />
+              <span className={`w-2 h-2 rounded-full flex-shrink-0 ${hasDeepseekKey ? 'bg-green-500' : 'bg-red-400'}`} />
               <span className="text-xs text-text-secondary font-medium">
-                {hasKey ? 'API key is configured' : 'No API key — AI features are disabled'}
+                {hasDeepseekKey ? 'API key is configured' : 'No API key — AI features are disabled'}
               </span>
             </div>
             <div className="relative">
               <input
-                type={showKey ? 'text' : 'password'}
-                value={newKey}
-                onChange={(e) => setNewKey(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleSave()}
-                placeholder={hasKey ? 'Enter new key to replace…' : 'sk-…'}
+                type={showDeepseekKey ? 'text' : 'password'}
+                value={newDeepseekKey}
+                onChange={(e) => setNewDeepseekKey(e.target.value)}
+                placeholder={hasDeepseekKey ? 'Enter new key to replace…' : 'sk-…'}
                 className="w-full px-4 py-3 pr-10 bg-bg border border-border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-mono"
               />
               <button
                 type="button"
-                onClick={() => setShowKey((v) => !v)}
+                onClick={() => setShowDeepseekKey((v) => !v)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary transition-colors"
               >
-                {showKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                {showDeepseekKey ? <EyeOff size={15} /> : <Eye size={15} />}
               </button>
+            </div>
+          </div>
+
+          <div className="border-t border-border/40 pt-5">
+            <label className="text-xs font-bold uppercase tracking-[0.18em] text-text-muted mb-3 block">
+              Azure Speech Service
+            </label>
+            <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-border bg-bg mb-3">
+              <span className={`w-2 h-2 rounded-full flex-shrink-0 ${hasAzureSpeechKey ? 'bg-green-500' : 'bg-red-400'}`} />
+              <span className="text-xs text-text-secondary font-medium">
+                {hasAzureSpeechKey ? 'Azure Speech is configured' : 'Not configured — audio transcription disabled'}
+              </span>
+            </div>
+            <div className="relative mb-3">
+              <input
+                type={showAzureKey ? 'text' : 'password'}
+                value={newAzureKey}
+                onChange={(e) => setNewAzureKey(e.target.value)}
+                placeholder={hasAzureSpeechKey ? 'Enter new key to replace…' : 'Azure Speech Key'}
+                className="w-full px-4 py-3 pr-10 bg-bg border border-border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => setShowAzureKey((v) => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary transition-colors"
+              >
+                {showAzureKey ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+            <div>
+              <input
+                type="text"
+                value={newAzureRegion}
+                onChange={(e) => setNewAzureRegion(e.target.value)}
+                placeholder="e.g. eastus"
+                className="w-full px-4 py-3 bg-bg border border-border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all"
+              />
             </div>
           </div>
 
           <button
             onClick={handleSave}
-            disabled={!newKey.trim() || isSaving}
+            disabled={(!newDeepseekKey.trim() && !newAzureKey.trim() && !newAzureRegion.trim()) || isSaving}
             className="w-full bg-accent text-white py-3 rounded-full text-sm font-bold disabled:opacity-40 hover:bg-opacity-90 transition-all"
           >
-            {isSaving ? 'Saving…' : 'Save API Key'}
+            {isSaving ? 'Saving…' : 'Save Settings'}
           </button>
 
           {saveMsg && (
@@ -96,8 +152,8 @@ function SettingsModal({ onClose }: { onClose: () => void }) {
           )}
 
           <p className="text-[11px] text-text-muted leading-relaxed border-t border-border/40 pt-4">
-            Your key is stored locally on this server only. Get yours at{' '}
-            <span className="font-semibold text-accent">platform.deepseek.com</span>.
+            Your keys are stored locally on this server only. Get your Azure key at{' '}
+            <span className="font-semibold text-accent">portal.azure.com</span>.
           </p>
         </div>
       </div>
