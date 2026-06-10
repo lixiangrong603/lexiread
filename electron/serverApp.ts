@@ -908,11 +908,9 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
       }
 
       // Add current user message
+      const compileMessage = userMessage || '请基于我们的对话和我的笔记，帮我生成一段完整的阅读笔记。';
       if (action === 'compile') {
-        messages.push({
-          role: 'user',
-          content: userMessage || '请基于我们的对话和我的笔记，帮我生成一段完整的阅读笔记。',
-        });
+        messages.push({ role: 'user', content: compileMessage });
       } else if (userMessage) {
         messages.push({ role: 'user', content: userMessage });
       }
@@ -927,6 +925,12 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
       res.write('\n');
 
       try {
+        const abortController = new AbortController();
+
+        req.on('close', () => {
+          abortController.abort();
+        });
+
         const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
           method: 'POST',
           headers: {
@@ -940,11 +944,13 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
             temperature: 0.5,
             stream: true,
           }),
+          signal: abortController.signal,
         });
 
         if (!response.ok) {
           const errText = await response.text();
-          res.write(`data: ${JSON.stringify({ type: 'error', content: `API error ${response.status}` })}\n\n`);
+          console.error(`DeepSeek API error ${response.status}: ${errText.slice(0, 300)}`);
+          res.write(`data: ${JSON.stringify({ type: 'error', content: `API error ${response.status}: ${errText.slice(0, 200)}` })}\n\n`);
           res.end();
           return;
         }
@@ -985,6 +991,12 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
           }
         }
 
+        if (!fullContent) {
+          res.write(`data: ${JSON.stringify({ type: 'error', content: 'AI returned empty response.' })}\n\n`);
+          res.end();
+          return;
+        }
+
         // Save to conversation
         const now = new Date().toISOString();
         const existingConv = db.getConversationForBook(bookId);
@@ -994,7 +1006,7 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
           const conv: AiConversation = {
             id: existingConv?.id ?? `conv_${bookId}`,
             bookId,
-            messages: [...(existingConv?.messages ?? []), { role: 'user' as const, content: userMessage || '请帮我生成阅读笔记', timestamp: now }, aiMessage],
+            messages: [...(existingConv?.messages ?? []), { role: 'user' as const, content: compileMessage, timestamp: now }, aiMessage],
             compiledNote: fullContent,
             createdAt: existingConv?.createdAt ?? now,
             updatedAt: now,
@@ -1016,6 +1028,7 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
         res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
         res.end();
       } catch (error) {
+        console.error('AI coach stream failed:', error);
         res.write(`data: ${JSON.stringify({ type: 'error', content: getErrorMessage(error, 'AI coach request failed.') })}\n\n`);
         res.end();
       }
