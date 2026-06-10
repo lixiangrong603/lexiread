@@ -6,6 +6,7 @@ import type {
   JumpTarget,
   ParsedBookContent,
   ReaderBookmark,
+  ReadingNote,
   TranslatedSentence,
   VocabEntry,
 } from '../../types';
@@ -13,6 +14,7 @@ import { ReaderFloatingControls } from './ReaderFloatingControls';
 import { SavedVocabLookupPanel, getLookupPanelPosition } from './SavedVocabLookupPanel';
 import { DictionaryPanel } from './DictionaryPanel';
 import { TranslationPanel } from './TranslationPanel';
+import { ReflectionPanel } from './ReflectionPanel';
 import { sanitizeHighlightTerm, buildSentenceHighlightKey, normalizeHighlightTerm } from './highlightUtils';
 
 interface PdfLayoutReaderProps {
@@ -23,6 +25,7 @@ interface PdfLayoutReaderProps {
   onSaveTranslation: (entry: TranslatedSentence) => void;
   onDeleteTranslation: (id: string) => void;
   onUpdateBook: (book: Book) => void;
+  onSaveReflection: (note: ReadingNote) => void;
   jumpToVocab?: JumpTarget | null;
   onJumpToVocabHandled?: () => void;
 }
@@ -542,6 +545,7 @@ export function PdfLayoutReader({
   onSaveTranslation,
   onDeleteTranslation,
   onUpdateBook,
+  onSaveReflection,
   jumpToVocab = null,
   onJumpToVocabHandled,
 }: PdfLayoutReaderProps) {
@@ -554,6 +558,7 @@ export function PdfLayoutReader({
 
   const [selection, setSelection] = useState<SelectionState | null>(null);
   const [sentenceSelection, setSentenceSelection] = useState<{ text: string; pageNumber: number } | null>(null);
+  const [selectionAction, setSelectionAction] = useState<'translate' | 'reflect' | null>(null);
   const [vocabHover, setVocabHover] = useState<{ entry: VocabEntry; panelTop: number; panelLeft?: number } | null>(null);
   const readerShellRef = useRef<HTMLDivElement>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -666,6 +671,7 @@ export function PdfLayoutReader({
     setVocabHover(null);
     setSelection(null);
     setSentenceSelection(null);
+    setSelectionAction(null);
 
     onUpdateBook({
       ...book,
@@ -760,6 +766,7 @@ export function PdfLayoutReader({
     if (!trimmedRaw) {
       setSelection(null);
       setSentenceSelection(null);
+      setSelectionAction(null);
       return;
     }
 
@@ -786,6 +793,7 @@ export function PdfLayoutReader({
     }
 
     setSentenceSelection(null);
+    setSelectionAction(null);
 
     const page = content.pages.find((item) => item.pageNumber === selectedPageNumber);
     if (!page) {
@@ -993,14 +1001,58 @@ export function PdfLayoutReader({
       </AnimatePresence>
 
       <AnimatePresence>
-        {sentenceSelection && (
+        {sentenceSelection && !selectionAction && (
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            className="fixed left-1/2 -translate-x-1/2 bottom-24 z-[200] flex gap-3 bg-surface rounded-2xl shadow-2xl border border-border px-4 py-3"
+          >
+            <button
+              onClick={() => setSelectionAction('translate')}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-bg border border-border text-text-secondary hover:text-text-primary hover:border-accent/30 transition-all text-sm font-medium"
+            >
+              🌐 翻译
+            </button>
+            <button
+              onClick={() => setSelectionAction('reflect')}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-accent text-white hover:bg-opacity-90 transition-all text-sm font-bold"
+            >
+              ✎ 写感想
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {sentenceSelection && selectionAction === 'translate' && (
           <TranslationPanel
             text={sentenceSelection.text}
             pageNumber={sentenceSelection.pageNumber}
             language={book.language}
             bookId={book.id}
             onSaveTranslation={onSaveTranslation}
-            onClose={() => setSentenceSelection(null)}
+            onClose={() => {
+              setSelectionAction(null);
+              setSentenceSelection(null);
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {sentenceSelection && selectionAction === 'reflect' && (
+          <ReflectionPanel
+            text={sentenceSelection.text}
+            pageNumber={sentenceSelection.pageNumber}
+            bookId={book.id}
+            onSave={(note) => {
+              onSaveReflection(note);
+            }}
+            onClose={() => {
+              setSelectionAction(null);
+              setSentenceSelection(null);
+            }}
           />
         )}
       </AnimatePresence>
