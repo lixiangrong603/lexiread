@@ -126,7 +126,7 @@ export default function NotebookDetail() {
           className="flex items-center gap-2 text-text-secondary hover:text-text-primary transition-all font-medium text-sm p-2 -ml-2 rounded-lg hover:bg-surface"
         >
           <ArrowLeft size={18} />
-          返回笔记本列表
+          Back to Notebooks
         </button>
       </div>
 
@@ -137,7 +137,7 @@ export default function NotebookDetail() {
         />
         <div>
           <h1 className="text-3xl font-serif font-bold text-text-primary">{book.title}</h1>
-          <p className="text-text-muted text-sm italic">{book.author} · {notes.length} 条感想</p>
+          <p className="text-text-muted text-sm italic">{book.author} · {notes.length} notes</p>
         </div>
       </div>
 
@@ -178,7 +178,7 @@ export default function NotebookDetail() {
 
           {notes.length === 0 && (
             <div className="py-16 text-center">
-              <p className="text-text-muted text-sm">这本书还没有感想。去阅读时记录一些吧。</p>
+              <p className="text-text-muted text-sm">No reflections yet. Start reading and jot down your thoughts.</p>
             </div>
           )}
         </div>
@@ -188,9 +188,9 @@ export default function NotebookDetail() {
           <div className="px-5 py-4 border-b border-bg bg-bg/60">
             <div className="flex items-center gap-2">
               <span className="text-lg">🤖</span>
-              <h3 className="font-serif font-bold text-text-primary text-sm">AI 阅读教练</h3>
+              <h3 className="font-serif font-bold text-text-primary text-sm">AI Reading Coach</h3>
             </div>
-            <p className="text-[11px] text-text-muted mt-1">聊一聊你在读这本书时的感受，AI帮你梳理成一篇完整的阅读笔记。</p>
+            <p className="text-[11px] text-text-muted mt-1">Chat about your thoughts while reading. The AI will help weave them into a polished reading note.</p>
           </div>
 
           <div className="p-5 max-h-[500px] overflow-y-auto space-y-4">
@@ -198,16 +198,16 @@ export default function NotebookDetail() {
               <div className="py-8 text-center">
                 <p className="text-text-muted text-sm mb-4">
                   {notes.length === 0
-                    ? '先去阅读时记录一些感想，然后来找我聊天。'
-                    : `我读了你写的 ${notes.length} 条感想。想和我聊聊吗？`}
+                    ? 'Write some reflections while reading first, then come chat with me.'
+                    : `I read your ${notes.length} reflections. Want to talk about them?`}
                 </p>
                 {notes.length > 0 && (
                   <button
-                    onClick={() => handleSend('chat', '你好，帮我看看我的阅读笔记')}
+                    onClick={() => handleSend('chat', 'Hi, help me look through my reading notes')}
                     className="bg-accent text-white px-5 py-2.5 rounded-full text-sm font-bold hover:bg-opacity-90 transition-all"
                   >
                     <Sparkles size={15} className="inline mr-2" />
-                    开始对话
+                    Start Conversation
                   </button>
                 )}
               </div>
@@ -245,14 +245,14 @@ export default function NotebookDetail() {
             {streaming && !streamingContent && (
               <div className="flex gap-2 items-center text-text-muted">
                 <Loader2 size={14} className="animate-spin" />
-                <span className="text-xs">思考中...</span>
+                <span className="text-xs">Thinking...</span>
               </div>
             )}
 
             {compiledNote && (
               <div className="bg-bg border-2 border-accent/30 rounded-2xl p-4 mt-4">
                 <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-accent mb-2">
-                  阅读笔记
+                  Reading Note
                 </p>
                 <p className="text-sm text-text-primary leading-relaxed whitespace-pre-wrap">
                   {compiledNote}
@@ -270,7 +270,7 @@ export default function NotebookDetail() {
                   value={input}
                   onChange={e => setInput(e.target.value)}
                   onKeyDown={e => { if (e.key === 'Enter' && !streaming) handleSend('chat'); }}
-                  placeholder="继续对话..."
+                  placeholder="Continue..."
                   disabled={streaming}
                   className="flex-1 bg-bg border border-border rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all disabled:opacity-50"
                 />
@@ -288,7 +288,7 @@ export default function NotebookDetail() {
                 className="w-full bg-bg border border-border text-text-secondary hover:text-accent hover:border-accent/30 transition-all py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 <Sparkles size={13} />
-                生成完整阅读笔记
+                Generate Reading Note
               </button>
             </div>
           )}

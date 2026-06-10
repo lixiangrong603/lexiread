@@ -45,7 +45,7 @@ export default function Notebook() {
     return (
       <PageWrapper>
         <div className="py-20 text-center">
-          <p className="text-text-muted text-sm">加载中...</p>
+          <p className="text-text-muted text-sm">Loading...</p>
         </div>
       </PageWrapper>
     );
@@ -54,18 +54,15 @@ export default function Notebook() {
   return (
     <PageWrapper>
       <div className="mb-10">
-        <h1 className="text-4xl font-serif font-bold text-text-primary tracking-tight mb-3">阅读笔记本</h1>
-        <p className="text-text-secondary text-sm leading-relaxed max-w-xl">
-          这里记录了你读每本书时的感想。点击一本书，回顾你的阅读心流，或者和AI一起整理一篇完整的阅读笔记。
-        </p>
+        <h1 className="text-4xl font-serif font-bold text-text-primary tracking-tight mb-3">Reading Notebook</h1>
       </div>
 
       {booksWithNotes.length === 0 ? (
         <div className="py-20 text-center">
           <BookOpen size={48} className="mx-auto text-text-muted mb-4" />
-          <p className="text-text-secondary font-medium mb-2">还没有阅读笔记</p>
+          <p className="text-text-secondary font-medium mb-2">No reading notes yet</p>
           <p className="text-text-muted text-sm">
-            打开一本书，选中喜欢的句子，点击"写感想"开始记录。
+            Open a book, select a passage that moves you, and click "Reflect" to start recording.
           </p>
         </div>
       ) : (
@@ -94,7 +91,7 @@ export default function Notebook() {
                 </div>
 
                 <div className="flex items-center gap-2 text-xs text-text-muted mb-3">
-                  <span className="bg-bg px-2 py-1 rounded-full font-bold">{noteCount} 条感想</span>
+                  <span className="bg-bg px-2 py-1 rounded-full font-bold">{noteCount} notes</span>
                 </div>
 
                 {latestNote && (
@@ -104,7 +101,7 @@ export default function Notebook() {
                 )}
 
                 <div className="flex items-center gap-2 text-accent text-xs font-bold group-hover:gap-3 transition-all">
-                  查看笔记本 <ArrowRight size={14} />
+                  View Notebook <ArrowRight size={14} />
                 </div>
               </Link>
             </motion.div>
