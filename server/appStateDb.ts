@@ -1,7 +1,7 @@
 import { mkdirSync } from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
-import type { Book, VocabEntry, TranslatedSentence, ReviewStats, ReviewDueWord, ReviewResult } from '../src/types';
+import type { Book, VocabEntry, TranslatedSentence, ReadingNote, AiConversation, ReviewStats, ReviewDueWord, ReviewResult } from '../src/types';
 
 export interface PersistedAppState {
   books: Book[];
@@ -42,6 +42,13 @@ export class AppStateDatabase {
   private ensureScheduleStatement;
   private deleteScheduleStatement;
   private deleteReviewLogStatement;
+  private selectNotesByBookStatement;
+  private upsertNoteStatement;
+  private deleteNoteStatement;
+  private getConversationByBookStatement;
+  private upsertConversationStatement;
+  private deleteNotesByBookStatement;
+  private deleteConversationByBookStatement;
 
   constructor(databasePath: string) {
     mkdirSync(path.dirname(databasePath), { recursive: true });
@@ -124,6 +131,27 @@ export class AppStateDatabase {
         interval_before INTEGER NOT NULL,
         interval_after INTEGER NOT NULL,
         easiness_factor REAL NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS reading_notes (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL,
+        page_number INTEGER,
+        quoted_text TEXT,
+        reflection TEXT NOT NULL,
+        translation_id TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS ai_conversations (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL UNIQUE,
+        messages TEXT NOT NULL DEFAULT '[]',
+        compiled_note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
       );
     `);
 
@@ -277,6 +305,34 @@ export class AppStateDatabase {
     this.deleteScheduleStatement = this.database.prepare('DELETE FROM review_schedule WHERE vocab_id = ?');
     this.deleteReviewLogStatement = this.database.prepare('DELETE FROM review_log WHERE vocab_id = ?');
 
+    this.selectNotesByBookStatement = this.database.prepare(
+      'SELECT * FROM reading_notes WHERE book_id = ? ORDER BY created_at DESC'
+    );
+    this.upsertNoteStatement = this.database.prepare(
+      `INSERT INTO reading_notes (id, book_id, page_number, quoted_text, reflection, translation_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         page_number = excluded.page_number, quoted_text = excluded.quoted_text,
+         reflection = excluded.reflection, translation_id = excluded.translation_id`
+    );
+    this.deleteNoteStatement = this.database.prepare('DELETE FROM reading_notes WHERE id = ?');
+    this.getConversationByBookStatement = this.database.prepare(
+      'SELECT * FROM ai_conversations WHERE book_id = ?'
+    );
+    this.upsertConversationStatement = this.database.prepare(
+      `INSERT INTO ai_conversations (id, book_id, messages, compiled_note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(book_id) DO UPDATE SET
+         messages = excluded.messages, compiled_note = excluded.compiled_note,
+         updated_at = excluded.updated_at`
+    );
+    this.deleteNotesByBookStatement = this.database.prepare(
+      'DELETE FROM reading_notes WHERE book_id = ?'
+    );
+    this.deleteConversationByBookStatement = this.database.prepare(
+      'DELETE FROM ai_conversations WHERE book_id = ?'
+    );
+
     // Backfill existing vocab entries into review_schedule
     this.backfillReviewSchedule();
   }
@@ -424,6 +480,40 @@ export class AppStateDatabase {
     return { status: row.status };
   }
 
+  // ── Reading Notes ──
+
+  getNotesForBook(bookId: string): ReadingNote[] {
+    const rows = this.selectNotesByBookStatement.all(bookId) as Record<string, unknown>[];
+    return rows.map(mapNoteRow);
+  }
+
+  upsertNote(note: ReadingNote): void {
+    this.upsertNoteStatement.run(
+      note.id, note.bookId, note.pageNumber ?? null, note.quotedText ?? null,
+      note.reflection, note.translationId ?? null, note.createdAt
+    );
+  }
+
+  deleteNote(noteId: string): void {
+    this.deleteNoteStatement.run(noteId);
+  }
+
+  // ── AI Conversations ──
+
+  getConversationForBook(bookId: string): AiConversation | null {
+    const row = this.getConversationByBookStatement.get(bookId) as Record<string, unknown> | undefined;
+    return row ? mapConversationRow(row) : null;
+  }
+
+  upsertConversation(conversation: AiConversation): void {
+    this.upsertConversationStatement.run(
+      conversation.id, conversation.bookId,
+      JSON.stringify(conversation.messages),
+      conversation.compiledNote ?? null,
+      conversation.createdAt, conversation.updatedAt
+    );
+  }
+
   deleteReviewDataForVocab(vocabId: string): void {
     this.deleteReviewLogStatement.run(vocabId);
     this.deleteScheduleStatement.run(vocabId);
@@ -535,6 +625,8 @@ export class AppStateDatabase {
       }
       this.deleteVocabByBookStatement.run(bookId);
       this.deleteTranslationsByBookStatement.run(bookId);
+      this.deleteNotesByBookStatement.run(bookId);
+      this.deleteConversationByBookStatement.run(bookId);
       this.deleteBookStatement.run(bookId);
       this.database.exec('COMMIT');
     } catch (error) {
@@ -615,6 +707,29 @@ function mapTranslationRow(row: Record<string, unknown>): TranslatedSentence {
   };
 }
 
+function mapNoteRow(row: Record<string, unknown>): ReadingNote {
+  return {
+    id: String(row.id),
+    bookId: String(row.book_id),
+    pageNumber: row.page_number == null ? undefined : Number(row.page_number),
+    quotedText: row.quoted_text ? String(row.quoted_text) : undefined,
+    reflection: String(row.reflection),
+    translationId: row.translation_id ? String(row.translation_id) : undefined,
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapConversationRow(row: Record<string, unknown>): AiConversation {
+  return {
+    id: String(row.id),
+    bookId: String(row.book_id),
+    messages: typeof row.messages === 'string' ? JSON.parse(row.messages) : [],
+    compiledNote: row.compiled_note ? String(row.compiled_note) : undefined,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
 function serializeBook(book: Book) {
   return [
     book.id, book.title, book.author, book.language, book.totalPages, book.currentPage,
@@ -669,3 +784,8 @@ export const getReviewStats = () => defaultDb.getReviewStats();
 export const toggleVocabPause = (vocabId: string) => defaultDb.toggleVocabPause(vocabId);
 export const deleteReviewDataForVocab = (vocabId: string) => defaultDb.deleteReviewDataForVocab(vocabId);
 export const deleteVocabEntry = (vocabId: string) => defaultDb.deleteVocabEntry(vocabId);
+export const getNotesForBook = (bookId: string) => defaultDb.getNotesForBook(bookId);
+export const upsertNote = (note: ReadingNote) => defaultDb.upsertNote(note);
+export const deleteNote = (noteId: string) => defaultDb.deleteNote(noteId);
+export const getConversationForBook = (bookId: string) => defaultDb.getConversationForBook(bookId);
+export const upsertConversation = (conversation: AiConversation) => defaultDb.upsertConversation(conversation);
