@@ -160,3 +160,22 @@ export interface TranslatedSentence {
   translation: string;
   savedAt: string;
 }
+
+export interface ReadingNote {
+  id: string;
+  bookId: string;
+  pageNumber?: number;
+  quotedText?: string;
+  reflection: string;
+  translationId?: string;
+  createdAt: string;
+}
+
+export interface AiConversation {
+  id: string;
+  bookId: string;
+  messages: { role: 'user' | 'assistant'; content: string; timestamp: string }[];
+  compiledNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
