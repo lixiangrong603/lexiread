@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { BookmarkPlus, X } from 'lucide-react';
+import { BookmarkPlus, Loader2, X } from 'lucide-react';
 import type { ReadingNote } from '../../types';
 
 interface ReflectionPanelProps {
@@ -21,41 +21,40 @@ export function ReflectionPanel({
   const [reflection, setReflection] = useState('');
   const [saved, setSaved] = useState(false);
 
-  const handleSave = () => {
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async () => {
     const trimmed = reflection.trim();
-    if (!trimmed) return;
+    if (!trimmed || saving) return;
 
     const noteId = `rn_${Date.now()}`;
     const createdAt = new Date().toISOString();
 
-    onSave({
+    const note: ReadingNote = {
       id: noteId,
       bookId,
       pageNumber,
       quotedText: text,
       reflection: trimmed,
       createdAt,
-    });
+    };
 
+    setSaving(true);
     try {
-      fetch('/api/notes', {
+      const r = await fetch('/api/notes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: noteId,
-          bookId,
-          pageNumber,
-          quotedText: text,
-          reflection: trimmed,
-          createdAt,
-        }),
-      }).catch(() => {});
-    } catch {
-      // Non-critical background save
+        body: JSON.stringify(note),
+      });
+      if (!r.ok) throw new Error(`Server returned ${r.status}`);
+      onSave(note);
+      setSaved(true);
+      setTimeout(() => onClose(), 600);
+    } catch (err) {
+      console.error('Failed to save reflection:', err);
+    } finally {
+      setSaving(false);
     }
-
-    setSaved(true);
-    setTimeout(() => onClose(), 600);
   };
 
   const displayText = text.length > 100 ? text.slice(0, 97) + '…' : text;
@@ -73,7 +72,7 @@ export function ReflectionPanel({
         <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-bg bg-bg/60">
           <div className="flex-1 min-w-0">
             <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted mb-1">
-              Page {pageNumber} · 写感想
+              Page {pageNumber} · Reflect
             </p>
             <p className="text-sm text-text-primary leading-snug line-clamp-2 italic">
               &ldquo;{displayText}&rdquo;
@@ -90,14 +89,14 @@ export function ReflectionPanel({
         <div className="px-5 py-4">
           {saved ? (
             <div className="py-6 text-center">
-              <p className="text-sm text-accent font-medium">感想已保存</p>
+              <p className="text-sm text-accent font-medium">Saved</p>
             </div>
           ) : (
             <>
               <textarea
                 value={reflection}
                 onChange={(e) => setReflection(e.target.value)}
-                placeholder="写下你的感受..."
+                placeholder="Write your thoughts..."
                 rows={5}
                 className="w-full rounded-xl border border-border bg-bg px-4 py-3 text-sm text-text-primary placeholder:text-text-muted resize-none focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all"
                 autoFocus
@@ -105,11 +104,11 @@ export function ReflectionPanel({
               <div className="flex justify-end mt-3">
                 <button
                   onClick={handleSave}
-                  disabled={!reflection.trim()}
+                  disabled={!reflection.trim() || saving}
                   className="bg-accent text-white py-2.5 px-6 rounded-full text-xs font-bold hover:bg-opacity-90 transition-all disabled:opacity-30 flex items-center gap-2"
                 >
-                  <BookmarkPlus size={13} />
-                  保存感想
+                  {saving ? <Loader2 size={13} className="animate-spin" /> : <BookmarkPlus size={13} />}
+                  Save
                 </button>
               </div>
             </>
