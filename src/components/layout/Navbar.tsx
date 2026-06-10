@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Home, Library, BookMarked, Languages, Settings, X, Eye, EyeOff, Moon, Sun } from 'lucide-react';
+import { Home, Library, BookMarked, Languages, Settings, X, Eye, EyeOff, Moon, Sun, BookOpen } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useTheme } from '../../context/ThemeContext';
 import { useApp } from '../../context/AppContext';
@@ -172,6 +172,7 @@ export const Navbar = () => {
     { name: 'Bookshelf', path: '/books', icon: Library },
     { name: 'Vocabulary', path: '/vocab', icon: BookMarked },
     { name: 'Translations', path: '/translations', icon: Languages },
+    { name: 'Notebook', path: '/notes', icon: BookOpen },
   ];
 
   return (
