@@ -927,18 +927,7 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
       });
       res.write('\n');
 
-      let streaming = false;
       try {
-        const abortController = new AbortController();
-
-        req.on('close', () => {
-          if (streaming) {
-            abortController.abort();
-          }
-        });
-
-        streaming = true;
-
         const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
           method: 'POST',
           headers: {
@@ -952,7 +941,6 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
             temperature: 0.5,
             stream: true,
           }),
-          signal: abortController.signal,
         });
 
         if (!response.ok) {
@@ -1033,11 +1021,9 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
           db.upsertConversation(conv);
         }
 
-        streaming = false;
         res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
         res.end();
       } catch (error) {
-        streaming = false;
         console.error('AI coach stream failed:', error);
         res.write(`data: ${JSON.stringify({ type: 'error', content: getErrorMessage(error, 'AI coach request failed.') })}\n\n`);
         res.end();
