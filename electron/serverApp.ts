@@ -816,7 +816,9 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
 
   app.post('/api/notes', (req, res) => {
     const body = req.body as { id?: unknown; bookId?: unknown; pageNumber?: unknown; quotedText?: unknown; reflection?: unknown; translationId?: unknown; createdAt?: unknown };
+    console.log('[POST /api/notes] received body keys:', Object.keys(body));
     if (!body.id || !body.bookId || !body.reflection) {
+      console.log('[POST /api/notes] validation failed — missing id/bookId/reflection');
       return res.status(400).json({ error: 'id, bookId, and reflection are required.' });
     }
     try {
@@ -830,6 +832,7 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
         createdAt: typeof body.createdAt === 'string' ? body.createdAt : new Date().toISOString(),
       };
       db.upsertNote(note);
+      console.log('[POST /api/notes] saved note:', note.id, 'for book:', note.bookId);
       res.json({ ok: true, id: note.id });
     } catch (error) {
       res.status(500).json({ error: 'Failed to save reading note.' });
@@ -924,12 +927,17 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
       });
       res.write('\n');
 
+      let streaming = false;
       try {
         const abortController = new AbortController();
 
         req.on('close', () => {
-          abortController.abort();
+          if (streaming) {
+            abortController.abort();
+          }
         });
+
+        streaming = true;
 
         const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
           method: 'POST',
@@ -1025,9 +1033,11 @@ ${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${
           db.upsertConversation(conv);
         }
 
+        streaming = false;
         res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
         res.end();
       } catch (error) {
+        streaming = false;
         console.error('AI coach stream failed:', error);
         res.write(`data: ${JSON.stringify({ type: 'error', content: getErrorMessage(error, 'AI coach request failed.') })}\n\n`);
         res.end();
