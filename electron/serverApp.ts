@@ -10,7 +10,7 @@ import { DictionaryRegistry } from '../server/dictionary';
 import { initVerbIndex, preloadVerbIndex } from '../server/verbIndex';
 import { parseImportedDocument, buildPagesFromTranscription } from '../server/documentParsers';
 import { pickCoverColor } from '../src/types';
-import type { Book, ReaderBookmark, VocabEntry, ReviewResult, ParsedBookContent } from '../src/types';
+import type { Book, ReaderBookmark, VocabEntry, ReviewResult, ParsedBookContent, ReadingNote, AiConversation } from '../src/types';
 import { getMediaType, MIME_TYPES, AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, extractAudioFromVideo, convertToWav, checkFfmpegAvailable } from '../server/mediaProcessor';
 import { transcribeAudioFile } from '../server/transcriptionService';
 import type { TranscriptionProgress } from '../server/transcriptionService';
@@ -800,6 +800,227 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
       res.json({ ok: true });
     } catch (error) {
       res.status(500).json({ error: 'Failed to delete vocab entry.' });
+    }
+  });
+
+  // ── Reading Notes ──
+
+  app.get('/api/books/:id/notes', (req, res) => {
+    try {
+      const notes = db.getNotesForBook(req.params.id);
+      res.json(notes);
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to load reading notes.' });
+    }
+  });
+
+  app.post('/api/notes', (req, res) => {
+    const body = req.body as { id?: unknown; bookId?: unknown; pageNumber?: unknown; quotedText?: unknown; reflection?: unknown; translationId?: unknown; createdAt?: unknown };
+    if (!body.id || !body.bookId || !body.reflection) {
+      return res.status(400).json({ error: 'id, bookId, and reflection are required.' });
+    }
+    try {
+      const note: ReadingNote = {
+        id: String(body.id),
+        bookId: String(body.bookId),
+        pageNumber: body.pageNumber != null ? Number(body.pageNumber) : undefined,
+        quotedText: typeof body.quotedText === 'string' ? body.quotedText : undefined,
+        reflection: String(body.reflection),
+        translationId: typeof body.translationId === 'string' ? body.translationId : undefined,
+        createdAt: typeof body.createdAt === 'string' ? body.createdAt : new Date().toISOString(),
+      };
+      db.upsertNote(note);
+      res.json({ ok: true, id: note.id });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to save reading note.' });
+    }
+  });
+
+  app.delete('/api/notes/:id', (req, res) => {
+    try {
+      db.deleteNote(req.params.id);
+      res.json({ ok: true });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to delete reading note.' });
+    }
+  });
+
+  // ── Notebook & AI Coach ──
+
+  app.get('/api/books/:id/notebook', (req, res) => {
+    try {
+      const notes = db.getNotesForBook(req.params.id);
+      const conversation = db.getConversationForBook(req.params.id);
+      res.json({ notes, conversation });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to load notebook.' });
+    }
+  });
+
+  app.post('/api/books/:id/ai-coach', async (req, res) => {
+    try {
+      const bookId = req.params.id;
+      const body = req.body as { message?: string; action?: 'chat' | 'compile' };
+      const userMessage = typeof body.message === 'string' ? body.message.trim() : '';
+      const action = body.action === 'compile' ? 'compile' : 'chat';
+
+      const apiKey = getDeepseekApiKey();
+      if (!apiKey) {
+        return res.status(400).json({ error: 'DeepSeek API key is not configured.' });
+      }
+
+      const notes = db.getNotesForBook(bookId);
+      const conversation = db.getConversationForBook(bookId);
+      const book = db.getBookById(bookId);
+
+      if (!book) return res.status(404).json({ error: 'Book not found.' });
+
+      const messages: Array<{ role: string; content: string }> = [];
+
+      // System prompt
+      messages.push({
+        role: 'system',
+        content: `你是一位细心的阅读教练。你正在和一位中文读者讨论他正在读的一本${book.language === 'FR' ? '法语' : '英语'}原版书《${book.title}》。
+
+你的任务是：
+1. 仔细阅读用户的所有笔记，找出其中反复出现的主题、情感线索、矛盾或有趣的联系
+2. 每次只问一个开放性问题，引导用户深化自己的思考
+3. 不要替用户下结论，不要给"标准答案"，而是帮用户发现自己的洞察
+4. 当用户请求生成笔记时，基于对话内容和原始笔记，合成一段流畅的中文阅读笔记
+5. 笔记应保留用户自己的语言风格和感受，只做梳理和润色，不要发明用户没说过的话
+6. 适当保留原文中的外语金句
+
+注意：
+- 不要问"阅读理解题"（如"作者想表达什么"）
+- 问关于用户的感受、联想、困惑、共鸣
+- 一次只问一个问题
+- 回复简洁，不超过3句话
+
+用户的阅读笔记如下：
+${notes.map((n, i) => `[${i + 1}] P.${n.pageNumber ?? '?'} ${n.quotedText ? `"${n.quotedText}" — ` : ''}${n.reflection}`).join('\n\n')}`,
+      });
+
+      // Add conversation history
+      if (conversation) {
+        for (const msg of conversation.messages) {
+          messages.push({ role: msg.role, content: msg.content });
+        }
+      }
+
+      // Add current user message
+      if (action === 'compile') {
+        messages.push({
+          role: 'user',
+          content: userMessage || '请基于我们的对话和我的笔记，帮我生成一段完整的阅读笔记。',
+        });
+      } else if (userMessage) {
+        messages.push({ role: 'user', content: userMessage });
+      }
+
+      // SSE stream
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      res.write('\n');
+
+      try {
+        const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: 'deepseek-chat',
+            messages,
+            max_tokens: action === 'compile' ? 1200 : 400,
+            temperature: 0.5,
+            stream: true,
+          }),
+        });
+
+        if (!response.ok) {
+          const errText = await response.text();
+          res.write(`data: ${JSON.stringify({ type: 'error', content: `API error ${response.status}` })}\n\n`);
+          res.end();
+          return;
+        }
+
+        const reader = response.body?.getReader();
+        if (!reader) {
+          res.write(`data: ${JSON.stringify({ type: 'error', content: 'No response stream' })}\n\n`);
+          res.end();
+          return;
+        }
+
+        const decoder = new TextDecoder();
+        let fullContent = '';
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const dataStr = line.slice(6).trim();
+            if (dataStr === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(dataStr) as { choices?: Array<{ delta?: { content?: string } }> };
+              const delta = parsed.choices?.[0]?.delta?.content;
+              if (delta) {
+                fullContent += delta;
+                res.write(`data: ${JSON.stringify({ type: 'chunk', content: delta })}\n\n`);
+              }
+            } catch {
+              // skip parse errors on partial chunks
+            }
+          }
+        }
+
+        // Save to conversation
+        const now = new Date().toISOString();
+        const existingConv = db.getConversationForBook(bookId);
+        const aiMessage = { role: 'assistant' as const, content: fullContent, timestamp: now };
+
+        if (action === 'compile') {
+          const conv: AiConversation = {
+            id: existingConv?.id ?? `conv_${bookId}`,
+            bookId,
+            messages: [...(existingConv?.messages ?? []), { role: 'user' as const, content: userMessage || '请帮我生成阅读笔记', timestamp: now }, aiMessage],
+            compiledNote: fullContent,
+            createdAt: existingConv?.createdAt ?? now,
+            updatedAt: now,
+          };
+          db.upsertConversation(conv);
+          res.write(`data: ${JSON.stringify({ type: 'compiled', note: fullContent })}\n\n`);
+        } else {
+          const conv: AiConversation = {
+            id: existingConv?.id ?? `conv_${bookId}`,
+            bookId,
+            messages: [...(existingConv?.messages ?? []), { role: 'user' as const, content: userMessage, timestamp: now }, aiMessage],
+            compiledNote: existingConv?.compiledNote ?? undefined,
+            createdAt: existingConv?.createdAt ?? now,
+            updatedAt: now,
+          };
+          db.upsertConversation(conv);
+        }
+
+        res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+        res.end();
+      } catch (error) {
+        res.write(`data: ${JSON.stringify({ type: 'error', content: getErrorMessage(error, 'AI coach request failed.') })}\n\n`);
+        res.end();
+      }
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to start AI coach.' });
     }
   });
 
