@@ -25,13 +25,16 @@ export function ReflectionPanel({
     const trimmed = reflection.trim();
     if (!trimmed) return;
 
+    const noteId = `rn_${Date.now()}`;
+    const createdAt = new Date().toISOString();
+
     onSave({
-      id: `rn_${Date.now()}`,
+      id: noteId,
       bookId,
       pageNumber,
       quotedText: text,
       reflection: trimmed,
-      createdAt: new Date().toISOString(),
+      createdAt,
     });
 
     try {
@@ -39,12 +42,12 @@ export function ReflectionPanel({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          id: `rn_${Date.now()}`,
+          id: noteId,
           bookId,
           pageNumber,
           quotedText: text,
           reflection: trimmed,
-          createdAt: new Date().toISOString(),
+          createdAt,
         }),
       }).catch(() => {});
     } catch {
