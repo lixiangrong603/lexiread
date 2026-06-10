@@ -22,3 +22,6 @@ ffmpeg/
 
 # OS
 Thumbs.db
+
+# Brainstorming artifacts
+.superpowers/
