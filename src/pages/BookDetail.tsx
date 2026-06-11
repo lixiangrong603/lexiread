@@ -349,7 +349,7 @@ export default function BookDetail() {
                   activeTab === 'translations' ? 'text-accent' : 'text-text-muted hover:text-text-secondary'
                 )}
               >
-                笔记
+                Notes
                 {activeTab === 'translations' && (
                   <motion.div layoutId="detail-tab-line" className="absolute bottom-0 left-4 right-4 h-0.5 bg-accent rounded-full" />
                 )}
@@ -427,7 +427,7 @@ export default function BookDetail() {
               ) : (
                 <>
                   <div className="flex items-center justify-between gap-3 mb-4">
-                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">笔记</h3>
+                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">Notes</h3>
                     <span className="bg-bg text-text-secondary px-2 py-0.5 rounded-full text-[10px] font-bold">{mergedEntries.length}</span>
                   </div>
 
@@ -453,7 +453,7 @@ export default function BookDetail() {
                           <div className="flex items-start justify-between gap-3 mb-2">
                             <span className="text-[10px] font-bold uppercase tracking-widest text-text-muted">
                               Page {item.pageNumber}
-                              {item.type === 'note' ? ' · 感想' : ' · 翻译'}
+                              {item.type === 'note' ? ' · Reflection' : ' · Translation'}
                             </span>
                             <button
                               onClick={(event) => {
@@ -477,7 +477,7 @@ export default function BookDetail() {
                               <p className="text-xs text-accent font-medium leading-relaxed mb-2">💭 {item.note.reflection}</p>
                               {item.translation && (
                                 <details className="mt-1">
-                                  <summary className="text-[10px] text-text-muted cursor-pointer hover:text-text-secondary">翻译</summary>
+                                  <summary className="text-[10px] text-text-muted cursor-pointer hover:text-text-secondary">Translation</summary>
                                   <p className="text-xs text-text-secondary mt-1 pl-2 border-l-2 border-border leading-relaxed">{item.translation.translation}</p>
                                 </details>
                               )}
@@ -495,7 +495,7 @@ export default function BookDetail() {
                     </div>
                   ) : (
                     <div className="py-12 text-center lg:flex lg:flex-1 lg:items-center lg:justify-center">
-                      <p className="text-xs text-text-muted font-medium">暂无笔记或翻译。</p>
+                      <p className="text-xs text-text-muted font-medium">No notes or translations yet.</p>
                     </div>
                   )}
                 </>

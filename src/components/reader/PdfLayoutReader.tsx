@@ -1012,13 +1012,13 @@ export function PdfLayoutReader({
               onClick={() => setSelectionAction('translate')}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-bg border border-border text-text-secondary hover:text-text-primary hover:border-accent/30 transition-all text-sm font-medium"
             >
-              🌐 翻译
+              🌐 Translate
             </button>
             <button
               onClick={() => setSelectionAction('reflect')}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-accent text-white hover:bg-opacity-90 transition-all text-sm font-bold"
             >
-              ✎ 写感想
+              ✎ Reflect
             </button>
           </motion.div>
         )}
