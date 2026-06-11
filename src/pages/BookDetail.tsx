@@ -23,9 +23,11 @@ export default function BookDetail() {
   const [editTitle, setEditTitle] = useState('');
   const [editAuthor, setEditAuthor] = useState('');
   const [editError, setEditError] = useState('');
-  const [activeTab, setActiveTab] = useState<'words' | 'translations'>('words');
+  const [activeTab, setActiveTab] = useState<'words' | 'translations' | 'notes'>('words');
+  const [expandedNoteIds, setExpandedNoteIds] = useState<Set<string>>(new Set());
   const [jumpToVocabId, setJumpToVocabId] = useState<string | null>(null);
   const [jumpToTranslationId, setJumpToTranslationId] = useState<string | null>(null);
+  const [jumpToNoteId, setJumpToNoteId] = useState<string | null>(null);
   const [hoveredCollectedWord, setHoveredCollectedWord] = useState<{ entry: VocabEntry; panelTop: number; panelLeft?: number } | null>(null);
   const pageShellRef = useRef<HTMLDivElement>(null);
   const collectedWordHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -98,30 +100,6 @@ export default function BookDetail() {
     }
   }, [bookNotes]);
 
-  const mergedEntries = useMemo(() => {
-    const items: Array<{
-      type: 'note' | 'translation';
-      id: string;
-      pageNumber: number;
-      createdAt: string;
-      note?: ReadingNote;
-      translation?: TranslatedSentence;
-    }> = [];
-
-    for (const note of bookNotes) {
-      const linkedTranslation = note.translationId
-        ? bookTranslations.find(t => t.id === note.translationId)
-        : undefined;
-      items.push({ type: 'note', id: note.id, pageNumber: note.pageNumber ?? 0, createdAt: note.createdAt, note, translation: linkedTranslation });
-    }
-    for (const t of bookTranslations) {
-      if (bookNotes.some(n => n.translationId === t.id)) continue;
-      items.push({ type: 'translation', id: t.id, pageNumber: t.pageNumber, createdAt: t.savedAt, translation: t });
-    }
-
-    return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [bookNotes, bookTranslations]);
-
   const canJumpToCollectedWord = book?.sourceType === 'imported';
   const jumpTargetVocab: JumpTarget | null = useMemo(() => {
     if (jumpToVocabId) {
@@ -130,14 +108,20 @@ export default function BookDetail() {
     if (jumpToTranslationId) {
       const translation = bookTranslations.find(t => t.id === jumpToTranslationId);
       if (translation) {
-        return {
-          word: translation.text,
-          pageNumber: translation.pageNumber,
-        };
+        return { word: translation.text, pageNumber: translation.pageNumber };
+      }
+    }
+    if (jumpToNoteId) {
+      const note = bookNotes.find(n => n.id === jumpToNoteId);
+      if (note?.quotedText) {
+        return { word: note.quotedText, pageNumber: note.pageNumber };
+      }
+      if (note) {
+        return { word: note.reflection.slice(0, 30), pageNumber: note.pageNumber };
       }
     }
     return null;
-  }, [jumpToVocabId, jumpToTranslationId, bookVocab, bookTranslations]);
+  }, [jumpToVocabId, jumpToTranslationId, jumpToNoteId, bookVocab, bookTranslations, bookNotes]);
 
   const openEditDialog = () => {
     if (!book) {
@@ -292,6 +276,7 @@ export default function BookDetail() {
               book={book}
               savedVocab={bookVocab}
               savedTranslations={bookTranslations}
+              savedNotes={bookNotes}
               onSaveVocab={(entry) => dispatch({ type: 'ADD_VOCAB', payload: entry })}
               onSaveTranslation={handleSaveTranslation}
               onDeleteTranslation={handleDeleteTranslation}
@@ -301,6 +286,7 @@ export default function BookDetail() {
               onJumpToVocabHandled={() => {
                 setJumpToVocabId(null);
                 setJumpToTranslationId(null);
+                setJumpToNoteId(null);
               }}
             />
           ) : book.sourceType === 'imported' ? (
@@ -308,6 +294,7 @@ export default function BookDetail() {
               book={book}
               savedVocab={bookVocab}
               savedTranslations={bookTranslations}
+              savedNotes={bookNotes}
               onSaveVocab={(entry) => dispatch({ type: 'ADD_VOCAB', payload: entry })}
               onSaveTranslation={handleSaveTranslation}
               onDeleteTranslation={handleDeleteTranslation}
@@ -317,6 +304,7 @@ export default function BookDetail() {
               onJumpToVocabHandled={() => {
                 setJumpToVocabId(null);
                 setJumpToTranslationId(null);
+                setJumpToNoteId(null);
               }}
             />
           ) : (
@@ -328,35 +316,30 @@ export default function BookDetail() {
         </div>
 
         <aside className="space-y-6 lg:self-stretch">
-          <div className="bg-surface border border-border rounded-3xl overflow-hidden lg:flex lg:h-full lg:flex-col shadow-sm">
+          <div className="bg-surface border border-border rounded-3xl overflow-hidden flex flex-col max-h-[75vh] lg:max-h-[calc(100vh-14rem)] shadow-sm">
             <div className="flex border-b border-bg">
-              <button
-                onClick={() => setActiveTab('words')}
-                className={clsx(
-                  'flex-1 px-4 py-4 text-xs font-bold uppercase tracking-[0.18em] transition-all relative',
-                  activeTab === 'words' ? 'text-accent' : 'text-text-muted hover:text-text-secondary'
-                )}
-              >
-                Words
-                {activeTab === 'words' && (
-                  <motion.div layoutId="detail-tab-line" className="absolute bottom-0 left-4 right-4 h-0.5 bg-accent rounded-full" />
-                )}
-              </button>
-              <button
-                onClick={() => setActiveTab('translations')}
-                className={clsx(
-                  'flex-1 px-4 py-4 text-xs font-bold uppercase tracking-[0.18em] transition-all relative',
-                  activeTab === 'translations' ? 'text-accent' : 'text-text-muted hover:text-text-secondary'
-                )}
-              >
-                Notes
-                {activeTab === 'translations' && (
-                  <motion.div layoutId="detail-tab-line" className="absolute bottom-0 left-4 right-4 h-0.5 bg-accent rounded-full" />
-                )}
-              </button>
+              {([
+                ['words', 'Words'],
+                ['translations', 'Trans.'],
+                ['notes', 'Notes'],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => setActiveTab(key)}
+                  className={clsx(
+                    'flex-1 px-1 py-4 text-[10px] font-bold uppercase tracking-[0.14em] transition-all relative',
+                    activeTab === key ? 'text-accent' : 'text-text-muted hover:text-text-secondary'
+                  )}
+                >
+                  {label}
+                  {activeTab === key && (
+                    <motion.div layoutId="detail-tab-line" className="absolute bottom-0 left-1 right-1 h-0.5 bg-accent rounded-full" />
+                  )}
+                </button>
+              ))}
             </div>
 
-            <div className="p-5 flex-1 lg:min-h-0 lg:flex lg:flex-col">
+            <div className="p-5 flex-1 min-h-0 flex flex-col overflow-y-auto">
               {activeTab === 'words' ? (
                 <>
                   <div className="flex items-center justify-between gap-3 mb-4">
@@ -365,7 +348,7 @@ export default function BookDetail() {
                   </div>
 
                   {bookVocab.length > 0 ? (
-                    <div className="space-y-1.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
+                    <div className="space-y-1.5">
                       {bookVocab.map((v) => (
                         <motion.div 
                           key={v.id}
@@ -424,25 +407,23 @@ export default function BookDetail() {
                     </div>
                   )}
                 </>
-              ) : (
+              ) : activeTab === 'translations' ? (
                 <>
                   <div className="flex items-center justify-between gap-3 mb-4">
-                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">Notes</h3>
-                    <span className="bg-bg text-text-secondary px-2 py-0.5 rounded-full text-[10px] font-bold">{mergedEntries.length}</span>
+                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">Translations</h3>
+                    <span className="bg-bg text-text-secondary px-2 py-0.5 rounded-full text-[10px] font-bold">{bookTranslations.length}</span>
                   </div>
 
-                  {mergedEntries.length > 0 ? (
-                    <div className="space-y-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
-                      {mergedEntries.map((item) => (
+                  {bookTranslations.length > 0 ? (
+                    <div className="space-y-3 ">
+                      {bookTranslations.map((t) => (
                         <motion.div
-                          key={item.id}
+                          key={t.id}
                           initial={{ opacity: 0, x: 10 }}
                           animate={{ opacity: 1, x: 0 }}
                           onClick={() => {
                             if (canJumpToCollectedWord) {
-                              if (item.type === 'translation') {
-                                setJumpToTranslationId(item.id);
-                              }
+                              setJumpToTranslationId(t.id);
                             }
                           }}
                           className={clsx(
@@ -451,51 +432,113 @@ export default function BookDetail() {
                           )}
                         >
                           <div className="flex items-start justify-between gap-3 mb-2">
-                            <span className="text-[10px] font-bold uppercase tracking-widest text-text-muted">
-                              Page {item.pageNumber}
-                              {item.type === 'note' ? ' · Reflection' : ' · Translation'}
-                            </span>
+                            <span className="text-[10px] font-bold uppercase tracking-widest text-text-muted">Page {t.pageNumber}</span>
                             <button
                               onClick={(event) => {
                                 event.stopPropagation();
-                                if (item.type === 'note') {
-                                  handleDeleteNote(item.id);
-                                } else {
-                                  handleDeleteTranslation(item.id);
-                                }
+                                handleDeleteTranslation(t.id);
                               }}
                               className="text-text-muted opacity-0 group-hover:opacity-100 hover:text-red-500 transition-all"
                             >
                               <Trash2 size={13} />
                             </button>
                           </div>
-                          {item.note && (
-                            <>
-                              {item.note.quotedText && (
-                                <p className="text-sm font-serif leading-relaxed text-text-primary mb-2 italic">"{item.note.quotedText}"</p>
-                              )}
-                              <p className="text-xs text-accent font-medium leading-relaxed mb-2">💭 {item.note.reflection}</p>
-                              {item.translation && (
-                                <details className="mt-1">
-                                  <summary className="text-[10px] text-text-muted cursor-pointer hover:text-text-secondary">Translation</summary>
-                                  <p className="text-xs text-text-secondary mt-1 pl-2 border-l-2 border-border leading-relaxed">{item.translation.translation}</p>
-                                </details>
-                              )}
-                            </>
-                          )}
-                          {item.translation && !item.note && (
-                            <>
-                              <p className="text-sm font-serif leading-relaxed text-text-primary mb-2 line-clamp-3 italic">"{item.translation.text}"</p>
-                              <div className="h-px bg-border/40 w-full mb-2" />
-                              <p className="text-xs text-accent font-medium leading-relaxed">{item.translation.translation}</p>
-                            </>
-                          )}
+                          <p className="text-sm font-serif leading-relaxed text-text-primary mb-2 line-clamp-3 italic">"{t.text}"</p>
+                          <div className="h-px bg-border/40 w-full mb-2" />
+                          <p className="text-xs text-accent font-medium leading-relaxed">{t.translation}</p>
                         </motion.div>
                       ))}
                     </div>
                   ) : (
                     <div className="py-12 text-center lg:flex lg:flex-1 lg:items-center lg:justify-center">
-                      <p className="text-xs text-text-muted font-medium">No notes or translations yet.</p>
+                      <p className="text-xs text-text-muted font-medium">No translations saved yet.</p>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-3 mb-4">
+                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">Notes</h3>
+                    <span className="bg-bg text-text-secondary px-2 py-0.5 rounded-full text-[10px] font-bold">{bookNotes.length}</span>
+                  </div>
+
+                  {bookNotes.length > 0 ? (
+                    <div className="space-y-3 ">
+                      {bookNotes.map((note) => {
+                        const linkedTranslation = note.translationId
+                          ? bookTranslations.find(t => t.id === note.translationId)
+                          : undefined;
+                        return (
+                          <motion.div
+                            key={note.id}
+                            initial={{ opacity: 0, x: 10 }}
+                            animate={{ opacity: 1, x: 0 }}
+                            onClick={() => {
+                              if (canJumpToCollectedWord && note.pageNumber != null) {
+                                setJumpToNoteId(note.id);
+                              }
+                            }}
+                            className={clsx(
+                              'group rounded-2xl border border-transparent bg-bg px-4 py-3.5 transition-all text-left',
+                              canJumpToCollectedWord && note.pageNumber != null
+                                ? 'cursor-pointer hover:border-border hover:bg-surface'
+                                : ''
+                            )}
+                          >
+                            <div className="flex items-start justify-between gap-3 mb-2">
+                              <span className="text-[10px] font-bold uppercase tracking-widest text-text-muted">
+                                Page {note.pageNumber ?? '?'}
+                              </span>
+                              <button
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  handleDeleteNote(note.id);
+                                }}
+                                className="text-text-muted opacity-0 group-hover:opacity-100 hover:text-red-500 transition-all"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                            {note.quotedText && (
+                              expandedNoteIds.has(note.id) ? (
+                                <div className="mb-2">
+                                  <p className="text-sm font-serif leading-relaxed text-text-primary italic">"{note.quotedText}"</p>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setExpandedNoteIds(prev => { const next = new Set(prev); next.delete(note.id); return next; });
+                                    }}
+                                    className="text-[10px] text-text-muted hover:text-text-secondary mt-1"
+                                  >
+                                    Hide quoted text
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpandedNoteIds(prev => { const next = new Set(prev); next.add(note.id); return next; });
+                                  }}
+                                  className="text-[10px] text-text-muted hover:text-accent mb-2 font-bold uppercase tracking-wider"
+                                >
+                                  + Show quoted text
+                                </button>
+                              )
+                            )}
+                            <p className="text-xs text-accent font-medium leading-relaxed">💭 {note.reflection}</p>
+                            {linkedTranslation && (
+                              <details className="mt-2">
+                                <summary className="text-[10px] text-text-muted cursor-pointer hover:text-text-secondary">Translation</summary>
+                                <p className="text-xs text-text-secondary mt-1 pl-2 border-l-2 border-border leading-relaxed">{linkedTranslation.translation}</p>
+                              </details>
+                            )}
+                          </motion.div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="py-12 text-center lg:flex lg:flex-1 lg:items-center lg:justify-center">
+                      <p className="text-xs text-text-muted font-medium">No reflections yet.</p>
                     </div>
                   )}
                 </>

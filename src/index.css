@@ -443,6 +443,36 @@ html.dark {
     box-shadow: inset 0 -2px 0 rgba(199, 57, 47, 0.96), 0 0 0 3px rgba(199, 57, 47, 0.14);
   }
 
+  .pdf-text-layer .pdf-saved-sentence-highlight {
+    background: transparent;
+    box-shadow: inset 0 -2px 0 rgba(199, 57, 47, 0.65);
+    cursor: default;
+    transition: box-shadow 0.15s;
+  }
+
+  .pdf-text-layer .pdf-saved-sentence-highlight:hover {
+    box-shadow: inset 0 -2px 0 rgba(165, 40, 32, 0.88);
+  }
+
+  .pdf-text-layer .pdf-note-underline {
+    background: transparent;
+    box-shadow: inset 0 -2px 0 #4F8FFF;
+    cursor: pointer;
+    transition: box-shadow 0.15s;
+  }
+
+  .pdf-text-layer .pdf-note-underline:hover {
+    box-shadow: inset 0 -2px 0 #2D6FEF;
+  }
+
+  .pdf-text-layer .pdf-saved-sentence-highlight.pdf-note-underline {
+    box-shadow: inset 0 -2px 0 rgba(199, 57, 47, 0.65), inset 0 -4.5px 0 #4F8FFF;
+  }
+
+  .pdf-text-layer .pdf-saved-sentence-highlight.pdf-note-underline:hover {
+    box-shadow: inset 0 -2px 0 rgba(165, 40, 32, 0.88), inset 0 -4.5px 0 #2D6FEF;
+  }
+
   .dict-html .cont-verb-list dd {
     font-size: 0.85em;
     line-height: 1.5;
@@ -540,6 +570,17 @@ html.dark {
 
   .sentence-highlight-inline:hover {
     text-decoration-color: #a52820;
+  }
+
+  .reflection-inline {
+    text-decoration: underline;
+    text-decoration-color: #4F8FFF;
+    text-underline-offset: 2px;
+    text-decoration-thickness: 1.5px;
+  }
+
+  .reflection-inline:hover {
+    text-decoration-color: #2D6FEF;
   }
 
   .word-timed {

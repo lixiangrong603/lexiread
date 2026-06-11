@@ -8,16 +8,16 @@ extraResources:
     to: data
   - from: ffmpeg
     to: ffmpeg
+  - from: yt-dlp
+    to: yt-dlp
 
 files:
   - dist/**/*
   - dist-electron/**/*
-  - node_modules/**/*
+  - node_modules/microsoft-cognitiveservices-speech-sdk/**/*
 
 asarUnpack:
   - "**/*.node"
-  - "**/pdf-parse/**"
-  - "**/mdict-ts/**"
 
 win:
   target: nsis

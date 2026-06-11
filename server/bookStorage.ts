@@ -11,7 +11,7 @@ export class BookStorageManager {
   constructor(
     private uploadsDir: string,
     private parsedDir: string,
-    private multimediaDir: string,
+    readonly multimediaDir: string,
   ) {}
 
   getMultimediaPath(bookId: string, extension: string) {

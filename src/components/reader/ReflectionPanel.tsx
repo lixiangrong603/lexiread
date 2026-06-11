@@ -7,6 +7,8 @@ interface ReflectionPanelProps {
   text: string;
   pageNumber: number;
   bookId: string;
+  panelTop?: number;
+  panelLeft?: number;
   onSave: (note: ReadingNote) => void;
   onClose: () => void;
 }
@@ -15,6 +17,8 @@ export function ReflectionPanel({
   text,
   pageNumber,
   bookId,
+  panelTop,
+  panelLeft,
   onSave,
   onClose,
 }: ReflectionPanelProps) {
@@ -66,7 +70,12 @@ export function ReflectionPanel({
       initial={{ opacity: 0, x: 28, y: 16 }}
       animate={{ opacity: 1, x: 0, y: 0 }}
       exit={{ opacity: 0, x: 28, y: 16 }}
-      className="fixed right-4 top-24 z-[200] w-[min(26rem,calc(100vw-1.5rem))] md:right-6"
+      className="fixed z-[200] w-[min(26rem,calc(100vw-1.5rem))]"
+      style={{
+        top: panelTop !== undefined ? `${panelTop}px` : '6rem',
+        left: panelLeft !== undefined ? `${panelLeft}px` : undefined,
+        right: panelLeft === undefined ? '1.5rem' : undefined
+      }}
     >
       <div className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden cursor-grab active:cursor-grabbing">
         <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-bg bg-bg/60">

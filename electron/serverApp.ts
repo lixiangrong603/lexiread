@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { rm } from 'fs/promises';
+import { rm, stat } from 'fs/promises';
 import path from 'path';
 import express from 'express';
 import multer from 'multer';
@@ -15,6 +15,9 @@ import { getMediaType, MIME_TYPES, AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, extractAu
 import { transcribeAudioFile } from '../server/transcriptionService';
 import type { TranscriptionProgress } from '../server/transcriptionService';
 import { srtToTranscriptionWords } from '../server/srtParser';
+import { checkYtDlpAvailable, downloadYouTubeContent, getVideoInfo, isValidYouTubeUrl } from '../server/youtubeImporter';
+import type { YouTubeDownloadProgress } from '../server/youtubeImporter';
+import { vttToTranscriptionWords } from '../server/vttParser';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -28,6 +31,9 @@ const srtUpload = multer({
 
 const transcriptionProgressMap = new Map<string, TranscriptionProgress>();
 const transcriptionDoneFlags = new Set<string>();
+
+const youtubeImportProgressMap = new Map<string, YouTubeDownloadProgress>();
+const youtubeImportDoneFlags = new Set<string>();
 
 type AllowedContentType = 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO';
 
@@ -304,7 +310,13 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
       if (contentType === 'VIDEO') {
         const videoPath = storage.getStoredOriginalFilePath(bookId, extension);
         const mp3Path = storage.getMultimediaPath(bookId, '.mp3');
-        audioPath = await extractAudioFromVideo(videoPath, mp3Path);
+        try {
+          await stat(videoPath);
+          audioPath = await extractAudioFromVideo(videoPath, mp3Path);
+        } catch {
+          // No original video file (e.g. YouTube import) — use multimedia MP3 directly
+          audioPath = mp3Path;
+        }
       }
 
       transcriptionWavPath = storage.getMultimediaPath(bookId, '.transcription.wav');
@@ -356,7 +368,122 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
     }
   }
 
-  app.use(express.json());
+  async function runBackgroundYouTubeImport(task: {
+    bookId: string;
+    url: string;
+    language: 'EN' | 'FR';
+    userTitle: string;
+    author: string;
+    collection?: string;
+  }) {
+    const { bookId, url, language, userTitle, author, collection } = task;
+
+    try {
+      // Fetch metadata first, then update placeholder title
+      let videoTitle = userTitle;
+      try {
+        const videoInfo = await getVideoInfo(url);
+        if (userTitle === 'YouTube Import...') {
+          videoTitle = videoInfo.title;
+        }
+      } catch {
+        // Keep placeholder title if metadata fetch fails
+      }
+
+      // Update book with real title
+      const pendingBook = db.getBookById(bookId);
+      if (pendingBook) {
+        const updatedBook: Book = {
+          ...pendingBook,
+          title: videoTitle,
+          sourceFileName: `${videoTitle}.mp4`,
+          updatedAt: new Date().toISOString(),
+        };
+        db.persistImportedBook(updatedBook);
+      }
+
+      const result = await downloadYouTubeContent({
+        url,
+        outputDir: storage.multimediaDir,
+        bookId,
+        language,
+        onProgress: (progress) => {
+          youtubeImportProgressMap.set(bookId, progress);
+        },
+      });
+
+      if (result.subtitleContent) {
+        const subtitleResult = result.subtitleFormat === 'vtt'
+          ? vttToTranscriptionWords(result.subtitleContent)
+          : srtToTranscriptionWords(result.subtitleContent);
+
+        if (subtitleResult.words.length === 0) {
+          throw new Error('Subtitles were downloaded but contained no recognizable text.');
+        }
+
+        const pages = buildPagesFromTranscription(subtitleResult.words, 'Segment', subtitleResult.fullText);
+
+        const content = await storage.readParsedContent(bookId) as ParsedBookContent & { audioUrl?: string; durationMs?: number };
+        content.title = videoTitle;
+        content.pages = pages;
+        content.durationMs = subtitleResult.words.length > 0
+          ? subtitleResult.words[subtitleResult.words.length - 1].endMs
+          : result.metadata.durationSec * 1000;
+        content.sourceUrl = url;
+        content.sourceFileName = `${videoTitle}.mp4`;
+        content.extractedAt = new Date().toISOString();
+        await storage.persistParsedContent(content);
+
+        const readyBook = createImportedBook({
+          id: bookId,
+          title: videoTitle,
+          author,
+          language,
+          contentType: 'VIDEO',
+          sourceFileName: `${videoTitle}.mp4`,
+          pages,
+        });
+        readyBook.sourceUrl = url;
+        if (collection) readyBook.collection = collection;
+        db.persistImportedBook(readyBook);
+      } else {
+        // No subtitles — mark as ready (audio-only), user can transcribe later
+        const book = db.getBookById(bookId);
+        if (book) {
+          const audioOnlyBook: Book = {
+            ...book,
+            title: videoTitle,
+            sourceFileName: `${videoTitle}.mp4`,
+            importStatus: 'ready',
+            importError: undefined,
+            sourceUrl: url,
+            updatedAt: new Date().toISOString(),
+          };
+          db.persistImportedBook(audioOnlyBook);
+        }
+      }
+    } catch (error) {
+      const errorMsg = getErrorMessage(error, 'YouTube import failed.');
+      const failedBook = createImportedBook({
+        id: bookId,
+        title: userTitle,
+        author,
+        language,
+        contentType: 'VIDEO',
+        sourceFileName: 'youtube.mp4',
+        pages: [],
+        importStatus: 'failed',
+        importError: errorMsg,
+      });
+      failedBook.sourceUrl = url;
+      if (collection) failedBook.collection = collection;
+      db.persistImportedBook(failedBook);
+    } finally {
+      youtubeImportDoneFlags.add(bookId);
+    }
+  }
+
+  app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/state', async (_req, res) => {
     try {
@@ -530,6 +657,138 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
     }
   });
 
+  app.post('/api/books/import-youtube', async (req, res) => {
+    try {
+      const { url, language: lang, title: reqTitle, author: reqAuthor, collection: reqCollection } = req.body as {
+        url?: string;
+        language?: string;
+        title?: string;
+        author?: string;
+        collection?: string;
+      };
+
+      if (!url || !url.trim()) {
+        return res.status(400).json({ error: 'A YouTube URL is required.' });
+      }
+
+      if (!isValidYouTubeUrl(url.trim())) {
+        return res.status(400).json({ error: 'Please enter a valid YouTube URL (e.g., https://www.youtube.com/watch?v=...).' });
+      }
+
+      const ytDlpOk = await checkYtDlpAvailable();
+      if (!ytDlpOk) {
+        return res.status(400).json({
+          error: 'yt-dlp is not installed. Please download it from https://github.com/yt-dlp/yt-dlp/releases and place it in the yt-dlp/ directory.',
+        });
+      }
+
+      const language = getLanguage(lang);
+      const bookId = `b_${Date.now()}_${randomUUID().slice(0, 8)}`;
+      const placeholderTitle = typeof reqTitle === 'string' && reqTitle.trim()
+        ? reqTitle.trim()
+        : 'YouTube Import...';
+      const author = typeof reqAuthor === 'string' && reqAuthor.trim()
+        ? reqAuthor.trim()
+        : 'Unknown';
+      const collection = typeof reqCollection === 'string' && reqCollection.trim()
+        ? reqCollection.trim()
+        : undefined;
+
+      const book = createImportedBook({
+        id: bookId,
+        title: placeholderTitle,
+        author,
+        language,
+        contentType: 'VIDEO',
+        sourceFileName: 'youtube.mp4',
+        pages: [],
+        importStatus: 'processing',
+      });
+      book.sourceUrl = url.trim();
+      if (collection) book.collection = collection;
+      db.persistImportedBook(book);
+
+      const emptyParsedContent: ParsedBookContent & { audioUrl?: string; durationMs?: number } = {
+        id: bookId,
+        title: placeholderTitle,
+        author,
+        language,
+        contentType: 'VIDEO',
+        sourceFileName: 'youtube.mp4',
+        pages: [],
+        bookmarks: [],
+        extractedAt: new Date().toISOString(),
+        audioUrl: `/api/books/${bookId}/multimedia`,
+        sourceUrl: url.trim(),
+      };
+      await storage.persistParsedContent(emptyParsedContent);
+
+      // No original file to persist — audio will be downloaded to multimedia dir
+      // as {bookId}.mp3 by downloadYouTubeContent
+
+      setImmediate(() => {
+        runBackgroundYouTubeImport({
+          bookId,
+          url: url.trim(),
+          language,
+          userTitle: placeholderTitle,
+          author,
+          collection,
+        }).catch((err) => {
+          console.error('YouTube import failed:', err);
+        });
+      });
+
+      return res.json({ book });
+    } catch (error) {
+      console.error('YouTube import failed:', error);
+      return res.status(500).json({ error: getErrorMessage(error, 'Failed to start YouTube import.') });
+    }
+  });
+
+  app.get('/api/books/:id/youtube-import-progress', (req, res) => {
+    const bookId = req.params.id;
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+
+    res.write('\n');
+
+    let lastSent: string | null = null;
+
+    const interval = setInterval(() => {
+      const progress = youtubeImportProgressMap.get(bookId);
+      const done = youtubeImportDoneFlags.has(bookId);
+
+      let data: string;
+      if (progress) {
+        data = JSON.stringify({ ...progress, done });
+      } else {
+        data = JSON.stringify({ phase: 'preparing', percent: 0, done });
+      }
+
+      if (data !== lastSent) {
+        lastSent = data;
+        res.write(`data: ${data}\n\n`);
+      }
+
+      if (done) {
+        clearInterval(interval);
+        youtubeImportProgressMap.delete(bookId);
+        youtubeImportDoneFlags.delete(bookId);
+        res.end();
+      }
+    }, 500);
+
+    req.on('close', () => {
+      clearInterval(interval);
+    });
+  });
+
   app.post('/api/books/:id/transcribe', async (req, res) => {
     try {
       const bookId = req.params.id;
@@ -631,6 +890,28 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
       res.json({ ok: true });
     } catch (error) {
       res.status(500).json({ error: getErrorMessage(error, 'Failed to save pages.') });
+    }
+  });
+
+  app.put('/api/books/:id/pages/:pageIndex', async (req, res) => {
+    try {
+      const { text } = req.body as { text?: unknown };
+      if (typeof text !== 'string') {
+        return res.status(400).json({ error: 'text is required.' });
+      }
+      const pageIndex = Number(req.params.pageIndex);
+      if (!Number.isFinite(pageIndex) || pageIndex < 0) {
+        return res.status(400).json({ error: 'Invalid page index.' });
+      }
+      const content = await storage.readParsedContent(req.params.id);
+      if (pageIndex >= content.pages.length) {
+        return res.status(404).json({ error: 'Page not found.' });
+      }
+      content.pages[pageIndex] = { ...content.pages[pageIndex], text };
+      await storage.updateParsedContentPages(req.params.id, content.pages);
+      res.json({ ok: true });
+    } catch (error) {
+      res.status(500).json({ error: getErrorMessage(error, 'Failed to save page.') });
     }
   });
 

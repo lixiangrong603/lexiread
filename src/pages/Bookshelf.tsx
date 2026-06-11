@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, type FormEvent } from 'react';
 import { useApp } from '../context/AppContext';
 import { PageWrapper } from '../components/layout/PageWrapper';
-import { Plus, X, Search, Upload, Loader2, Trash2, FolderOpen, Pencil, Check } from 'lucide-react';
+import { Plus, X, Search, Upload, Loader2, Trash2, FolderOpen, Pencil, Check, Youtube, FileUp, Clock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx } from 'clsx';
 import { Book } from '../types';
@@ -35,6 +35,9 @@ export default function Bookshelf() {
     srtFile: null as File | null,
   });
 
+  const [importMode, setImportMode] = useState<'file' | 'youtube'>('file');
+  const [youtubeUrl, setYoutubeUrl] = useState('');
+
   const collections = useMemo(() => {
     const set = new Set<string>(createdCollectionNames);
     for (const book of state.books) {
@@ -47,6 +50,53 @@ export default function Bookshelf() {
 
   const handleImportBook = async (e: FormEvent) => {
     e.preventDefault();
+
+    // YouTube import branch
+    if (importMode === 'youtube') {
+      if (!youtubeUrl.trim()) {
+        setImportError('Please enter a YouTube URL.');
+        return;
+      }
+
+      setIsImporting(true);
+      setImportError('');
+
+      try {
+        const response = await fetch('/api/books/import-youtube', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: youtubeUrl.trim(),
+            language: importForm.language,
+            title: importForm.title.trim() || undefined,
+            author: importForm.author.trim() || undefined,
+            collection: importForm.collection.trim() || undefined,
+          }),
+        });
+        const payload = await response.json();
+
+        if (!response.ok) {
+          throw new Error(payload.error || 'YouTube import failed.');
+        }
+
+        const bookWithCollection = importForm.collection.trim()
+          ? { ...payload.book as Book, collection: importForm.collection.trim() }
+          : (payload.book as Book);
+
+        dispatch({ type: 'ADD_BOOK', payload: bookWithCollection });
+
+        setIsModalOpen(false);
+        setImportForm({ title: '', author: '', language: 'FR', collection: '', file: null, srtFile: null });
+        setYoutubeUrl('');
+      } catch (error) {
+        setImportError(error instanceof Error ? error.message : 'YouTube import failed.');
+      } finally {
+        setIsImporting(false);
+      }
+      return;
+    }
+
+    // Local file import branch
     if (!importForm.file) {
       setImportError('Please choose a supported file first.');
       return;
@@ -93,7 +143,21 @@ export default function Bookshelf() {
       if (importForm.srtFile && bookId && (contentType === 'AUDIO' || contentType === 'VIDEO')) {
         const srtData = new FormData();
         srtData.append('srt', importForm.srtFile);
-        await fetch(`/api/books/${bookId}/srt`, { method: 'POST', body: srtData });
+        const srtRes = await fetch(`/api/books/${bookId}/srt`, { method: 'POST', body: srtData });
+        const srtResult = await srtRes.json();
+        if (srtRes.ok && srtResult.pageCount > 0) {
+          dispatch({
+            type: 'UPDATE_BOOK',
+            payload: {
+              ...bookWithCollection,
+              totalPages: srtResult.pageCount,
+              currentPage: 1,
+              importStatus: 'ready',
+              importError: undefined,
+              updatedAt: new Date().toISOString(),
+            },
+          });
+        }
       }
 
       setIsModalOpen(false);
@@ -350,9 +414,16 @@ export default function Bookshelf() {
                   style={{ backgroundColor: book.coverColor }}
                 >
                   {book.sourceType === 'imported' ? (
-                    <span className="absolute left-2 top-2 px-1.5 py-0.5 rounded-full bg-[var(--color-surface-overlay)] text-[8px] font-bold uppercase tracking-[0.14em] text-text-primary">
-                      {book.contentType}
-                    </span>
+                    book.importStatus === 'processing' ? (
+                      <span className="absolute left-2 top-2 px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-600 text-[8px] font-bold uppercase tracking-[0.14em] flex items-center gap-1">
+                        <Loader2 size={9} className="animate-spin" />
+                        Processing
+                      </span>
+                    ) : (
+                      <span className="absolute left-2 top-2 px-1.5 py-0.5 rounded-full bg-[var(--color-surface-overlay)] text-[8px] font-bold uppercase tracking-[0.14em] text-text-primary">
+                        {book.contentType}
+                      </span>
+                    )
                   ) : null}
                   <div className="absolute top-0 right-0 flex items-center gap-1 p-2">
                     <span className={clsx(
@@ -477,39 +548,88 @@ export default function Bookshelf() {
               </div>
 
               <form onSubmit={handleImportBook} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">File</label>
-                  <label className="w-full px-4 py-4 bg-bg border border-dashed border-border rounded-xl flex items-center gap-3 text-sm text-text-secondary cursor-pointer hover:border-accent/60 transition-colors">
-                    <Upload size={18} className="text-accent" />
-                    <span className="font-medium truncate">{importForm.file ? importForm.file.name : 'Choose a PDF, EPUB, audio or video file'}</span>
-                    <input
-                      type="file"
-                      accept=".pdf,.epub,.mp3,.wav,.ogg,.m4a,.flac,.mp4,.webm,.mov"
-                      className="hidden"
-                      onChange={(event) => {
-                        const file = event.target.files?.[0] ?? null;
-                        setImportForm((prev) => ({ ...prev, file }));
-                      }}
-                    />
-                  </label>
+                {/* Import mode toggle */}
+                <div className="flex gap-1 p-1 bg-bg rounded-xl border border-border">
+                  <button
+                    type="button"
+                    onClick={() => { setImportMode('file'); setImportError(''); }}
+                    className={clsx(
+                      'flex-1 flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-bold transition-all',
+                      importMode === 'file'
+                        ? 'bg-accent text-white shadow-sm'
+                        : 'text-text-muted hover:text-text-primary'
+                    )}
+                  >
+                    <FileUp size={16} />
+                    Local File
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setImportMode('youtube'); setImportError(''); }}
+                    className={clsx(
+                      'flex-1 flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-bold transition-all',
+                      importMode === 'youtube'
+                        ? 'bg-accent text-white shadow-sm'
+                        : 'text-text-muted hover:text-text-primary'
+                    )}
+                  >
+                    <Youtube size={16} />
+                    YouTube URL
+                  </button>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Subtitles / SRT (optional)</label>
-                  <label className="w-full px-4 py-3 bg-bg border border-dashed border-border rounded-xl flex items-center gap-3 text-sm text-text-muted cursor-pointer hover:border-accent/60 transition-colors">
-                    <Upload size={16} />
-                    <span className="font-medium truncate text-xs">{importForm.srtFile ? importForm.srtFile.name : 'Attach .srt subtitle file'}</span>
-                    <input
-                      type="file"
-                      accept=".srt"
-                      className="hidden"
-                      onChange={(event) => {
-                        const srtFile = event.target.files?.[0] ?? null;
-                        setImportForm((prev) => ({ ...prev, srtFile }));
-                      }}
-                    />
-                  </label>
-                </div>
+                {importMode === 'file' ? (
+                  <>
+                    <div>
+                      <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">File</label>
+                      <label className="w-full px-4 py-4 bg-bg border border-dashed border-border rounded-xl flex items-center gap-3 text-sm text-text-secondary cursor-pointer hover:border-accent/60 transition-colors">
+                        <Upload size={18} className="text-accent" />
+                        <span className="font-medium truncate">{importForm.file ? importForm.file.name : 'Choose a PDF, EPUB, audio or video file'}</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.epub,.mp3,.wav,.ogg,.m4a,.flac,.mp4,.webm,.mov"
+                          className="hidden"
+                          onChange={(event) => {
+                            const file = event.target.files?.[0] ?? null;
+                            setImportForm((prev) => ({ ...prev, file }));
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Subtitles / SRT (optional)</label>
+                      <label className="w-full px-4 py-3 bg-bg border border-dashed border-border rounded-xl flex items-center gap-3 text-sm text-text-muted cursor-pointer hover:border-accent/60 transition-colors">
+                        <Upload size={16} />
+                        <span className="font-medium truncate text-xs">{importForm.srtFile ? importForm.srtFile.name : 'Attach .srt subtitle file'}</span>
+                        <input
+                          type="file"
+                          accept=".srt"
+                          className="hidden"
+                          onChange={(event) => {
+                            const srtFile = event.target.files?.[0] ?? null;
+                            setImportForm((prev) => ({ ...prev, srtFile }));
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">YouTube URL</label>
+                    <div className="relative">
+                      <Youtube size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-red-500" />
+                      <input
+                        type="url"
+                        className="w-full pl-12 pr-4 py-3 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium text-sm"
+                        placeholder="https://www.youtube.com/watch?v=..."
+                        value={youtubeUrl}
+                        onChange={(e) => { setYoutubeUrl(e.target.value); setImportError(''); }}
+                      />
+                    </div>
+                    <p className="text-[10px] text-text-muted mt-1 ml-1">Audio and subtitles will be downloaded automatically.</p>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Title (optional)</label>
@@ -578,8 +698,8 @@ export default function Bookshelf() {
                   disabled={isImporting}
                   className="w-full bg-accent text-white py-3 rounded-xl font-bold shadow-sm hover:bg-opacity-90 transition-all mt-4 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
-                  {isImporting ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
-                  {isImporting ? 'Importing and Parsing...' : 'Import to Bookshelf'}
+                  {isImporting ? <Loader2 size={16} className="animate-spin" /> : (importMode === 'youtube' ? <Youtube size={16} /> : <Upload size={16} />)}
+                  {isImporting ? (importMode === 'youtube' ? 'Downloading from YouTube...' : 'Importing and Parsing...') : (importMode === 'youtube' ? 'Import from YouTube' : 'Import to Bookshelf')}
                 </button>
               </form>
             </motion.div>

@@ -15,12 +15,13 @@ import { SavedVocabLookupPanel, getLookupPanelPosition } from './SavedVocabLooku
 import { DictionaryPanel } from './DictionaryPanel';
 import { TranslationPanel } from './TranslationPanel';
 import { ReflectionPanel } from './ReflectionPanel';
-import { sanitizeHighlightTerm, buildSentenceHighlightKey, normalizeHighlightTerm } from './highlightUtils';
+import { buildSentenceHighlightKey, buildHighlightMap, buildHighlightRegex, normalizeChar } from './highlightUtils';
 
 interface PdfLayoutReaderProps {
   book: Book;
   savedVocab: VocabEntry[];
   savedTranslations: TranslatedSentence[];
+  savedNotes?: ReadingNote[];
   onSaveVocab: (entry: VocabEntry) => void;
   onSaveTranslation: (entry: TranslatedSentence) => void;
   onDeleteTranslation: (id: string) => void;
@@ -57,111 +58,6 @@ function sanitizeSelectedWord(selectedText: string) {
     .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
 }
 
-function buildHighlightMap(savedVocab: VocabEntry[]): Map<string, VocabEntry> {
-  const map = new Map<string, VocabEntry>();
-
-  for (const entry of savedVocab) {
-    for (const term of extractContextHighlightTerms(entry)) {
-      registerHighlightTerm(map, term, entry);
-    }
-  }
-
-  for (const entry of savedVocab) {
-    if (entry.matchedTerm && entry.matchedTerm.toLowerCase() !== entry.word.toLowerCase()) {
-      registerHighlightTerm(map, entry.matchedTerm, entry);
-    }
-  }
-
-  for (const entry of savedVocab) {
-    if (entry.originalWord) {
-      registerHighlightTerm(map, entry.originalWord, entry);
-    }
-  }
-
-  for (const entry of savedVocab) {
-    registerHighlightTerm(map, entry.word, entry, true);
-  }
-
-  return map;
-}
-
-function buildHighlightRegex(terms: string[]): RegExp | null {
-  if (terms.length === 0) {
-    return null;
-  }
-
-  const sorted = [...terms].sort((left, right) => right.length - left.length);
-  const escaped = sorted.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-
-  try {
-    return new RegExp(`(?<![\\p{L}\\p{N}])(${escaped.join('|')})(?![\\p{L}\\p{N}])`, 'giu');
-  } catch {
-    return null;
-  }
-}
-
-function isLikelyWordVariant(candidate: string, base: string) {
-  if (!candidate || !base) {
-    return false;
-  }
-
-  if (candidate === base) {
-    return true;
-  }
-
-  if (Math.max(candidate.length, base.length) < 4) {
-    return false;
-  }
-
-  const singularize = (term: string) => term.replace(/[sx]$/u, '');
-  return singularize(candidate) === base || candidate === singularize(base);
-}
-
-function extractContextHighlightTerms(entry: VocabEntry) {
-  if (!entry.context) {
-    return [];
-  }
-
-  const baseTerms = [entry.originalWord, entry.matchedTerm, entry.word]
-    .filter((term): term is string => Boolean(term && term.trim()))
-    .map(normalizeHighlightTerm);
-
-  if (baseTerms.length === 0) {
-    return [];
-  }
-
-  const extractedTerms = new Set<string>();
-  const contextTokens = entry.context.match(/[\p{L}\p{N}'’-]+/gu) ?? [];
-
-  for (const token of contextTokens) {
-    const normalizedToken = normalizeHighlightTerm(token);
-    if (!normalizedToken) {
-      continue;
-    }
-
-    if (baseTerms.some((base) => isLikelyWordVariant(normalizedToken, base))) {
-      extractedTerms.add(sanitizeHighlightTerm(token).toLowerCase());
-    }
-  }
-
-  return [...extractedTerms];
-}
-
-function registerHighlightTerm(map: Map<string, VocabEntry>, term: string | undefined, entry: VocabEntry, overwrite = false) {
-  if (!term) {
-    return;
-  }
-
-  const key = sanitizeHighlightTerm(term).toLowerCase();
-  if (!key) {
-    return;
-  }
-
-  if (overwrite || !map.has(key)) {
-    map.set(key, entry);
-  }
-}
-
 function findJumpTargetHighlight(container: HTMLElement, entry: JumpTarget) {
   const preferredTerms = [entry.originalWord, entry.matchedTerm, entry.word]
     .filter((term): term is string => Boolean(term && term.trim()))
@@ -181,6 +77,12 @@ function findJumpTargetHighlight(container: HTMLElement, entry: JumpTarget) {
   const sentenceKey = buildSentenceHighlightKey(entry.word ?? '');
   if (!sentenceKey) {
     return null;
+  }
+
+  const sentenceFragments = Array.from(container.querySelectorAll<HTMLElement>('.pdf-saved-sentence-highlight[data-sentence-text]'));
+  const directSentenceFragment = sentenceFragments.find((fragment) => fragment.dataset.sentenceText === sentenceKey);
+  if (directSentenceFragment) {
+    return { element: directSentenceFragment, kind: 'sentence' as const };
   }
 
   const textSpans = Array.from(container.querySelectorAll<HTMLElement>('span:not([data-pdf-highlight-fragment="true"])'));
@@ -216,84 +118,386 @@ interface PdfInteractiveCanvasPageProps {
   bookId: string;
   pageNumber: number;
   highlightMap: Map<string, VocabEntry>;
+  sentenceHighlightMap: Map<string, TranslatedSentence>;
+  savedTranslations?: TranslatedSentence[];
+  savedNotes?: ReadingNote[];
   jumpToVocab?: JumpTarget | null;
   onJumpToVocabHandled?: () => void;
-  onHighlightHover?: (entry: VocabEntry, rect: DOMRect) => void;
-  onHighlightLeave?: () => void;
+  onHighlightClick?: (entry: VocabEntry, rect: DOMRect) => void;
+  onSentenceClick?: (entry: TranslatedSentence, rect: DOMRect) => void;
+  onNoteClick?: (notes: ReadingNote[], element: HTMLElement) => void;
   onMouseUp: () => void;
 }
 
-function applyPdfTextHighlights(container: HTMLElement, highlightMap: Map<string, VocabEntry>) {
-  const spans = Array.from(container.querySelectorAll<HTMLElement>('span:not([data-pdf-highlight-fragment="true"])'));
-  const highlightTerms = new Set([...highlightMap.keys()]);
-  const highlightRegex = buildHighlightRegex([...highlightTerms]);
+interface PdfCollapsedTextIndex {
+  text: string;
+  rawStartByIndex: number[];
+  rawEndByIndex: number[];
+}
 
-  spans.forEach((span) => {
-    if (span.dataset.pdfHighlightOriginalText) {
+interface PdfWordRange {
+  start: number;
+  end: number;
+  vocabWord: string;
+}
+
+interface PdfSentenceRange {
+  start: number;
+  end: number;
+  sentenceKey: string;
+}
+
+interface PdfNoteRange {
+  start: number;
+  end: number;
+  notes: ReadingNote[];
+}
+
+interface PdfTextSpanRecord {
+  span: HTMLSpanElement;
+  rawText: string;
+  start: number;
+  end: number;
+}
+
+function extractSelectedTextFromPdfSpans(selection: Selection, textLayer: HTMLElement): string {
+  const range = selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+  if (!range) return '';
+
+  const spans = getPdfTextSpans(textLayer);
+  if (spans.length === 0) return '';
+
+  const selectedSpans: HTMLSpanElement[] = [];
+  for (const span of spans) {
+    if (range.intersectsNode(span)) {
+      selectedSpans.push(span);
+    }
+  }
+
+  if (selectedSpans.length === 0) return '';
+
+  const parts: string[] = [(selectedSpans[0].textContent ?? '').trimStart()];
+  for (let i = 1; i < selectedSpans.length; i++) {
+    const prev = selectedSpans[i - 1].textContent ?? '';
+    const curr = selectedSpans[i].textContent ?? '';
+    if (curr && !curr.startsWith(' ') && !prev.endsWith(' ')) {
+      parts.push(' ');
+    }
+    parts.push(curr);
+  }
+
+  const last = parts[parts.length - 1] ?? '';
+  parts[parts.length - 1] = last.trimEnd();
+
+  return parts.join('').replace(/\s+/g, ' ').trim();
+}
+
+function getPdfTextSpans(container: HTMLElement) {
+  const direct = Array.from(container.children).filter(
+    (child): child is HTMLSpanElement => child instanceof HTMLSpanElement && !child.classList.contains('markedContent'),
+  );
+  if (direct.length > 0) {
+    return direct;
+  }
+  // pdfjs may nest text spans inside .markedContent grouping divs
+  return Array.from(container.querySelectorAll<HTMLSpanElement>('.markedContent > span:not(.markedContent)'));
+}
+
+function resetPdfTextDecorations(container: HTMLElement) {
+  container.querySelectorAll('.pdf-reflection-indicator').forEach((indicator) => indicator.remove());
+
+  for (const span of getPdfTextSpans(container)) {
+    if (span.dataset.pdfHighlightOriginalText !== undefined) {
       span.textContent = span.dataset.pdfHighlightOriginalText;
       delete span.dataset.pdfHighlightOriginalText;
     }
 
-    span.classList.remove('pdf-saved-vocab-highlight', 'pdf-saved-vocab-highlight-jump');
+    span.classList.remove(
+      'pdf-saved-vocab-highlight',
+      'pdf-saved-vocab-highlight-jump',
+      'pdf-saved-sentence-highlight',
+      'pdf-saved-sentence-highlight-jump',
+    );
     delete span.dataset.vocabWord;
+    delete span.dataset.sentenceText;
+  }
+}
 
-    const rawText = span.textContent ?? '';
-    const text = sanitizeSelectedWord(rawText).toLowerCase();
-    if (text && highlightTerms.has(text)) {
-      span.classList.add('pdf-saved-vocab-highlight');
-      span.dataset.vocabWord = text;
-      return;
-    }
+function buildPdfCollapsedTextIndex(rawText: string): PdfCollapsedTextIndex {
+  const normalizedChars: string[] = [];
+  const rawStartByIndex: number[] = [];
+  const rawEndByIndex: number[] = [];
+  let pendingWhitespaceStart: number | null = null;
 
-    if (!highlightRegex || !rawText.trim()) {
-      return;
-    }
+  for (let index = 0; index < rawText.length; index += 1) {
+    const character = normalizeChar(rawText[index]);
 
-    const parts = rawText.split(highlightRegex);
-    if (parts.length <= 1) {
-      return;
-    }
-
-    const fragment = document.createDocumentFragment();
-    let hasMatch = false;
-
-    for (const part of parts) {
-      if (!part) {
-        continue;
+    if (/\s/u.test(character)) {
+      if (pendingWhitespaceStart === null) {
+        pendingWhitespaceStart = index;
       }
-
-      const normalizedPart = sanitizeSelectedWord(part).toLowerCase();
-      if (normalizedPart && highlightTerms.has(normalizedPart)) {
-        const highlight = document.createElement('span');
-        highlight.className = 'pdf-saved-vocab-highlight';
-        highlight.dataset.pdfHighlightFragment = 'true';
-        highlight.dataset.vocabWord = normalizedPart;
-        highlight.textContent = part;
-        fragment.appendChild(highlight);
-        hasMatch = true;
-        continue;
-      }
-
-      fragment.appendChild(document.createTextNode(part));
+      continue;
     }
 
-    if (!hasMatch) {
-      return;
+    if (pendingWhitespaceStart !== null && normalizedChars.length > 0) {
+      normalizedChars.push(' ');
+      rawStartByIndex.push(pendingWhitespaceStart);
+      rawEndByIndex.push(index);
+      pendingWhitespaceStart = null;
     }
 
-    span.dataset.pdfHighlightOriginalText = rawText;
-    span.replaceChildren(fragment);
+    normalizedChars.push(character.toLowerCase());
+    rawStartByIndex.push(index);
+    rawEndByIndex.push(index + 1);
+  }
+
+  return {
+    text: normalizedChars.join(''),
+    rawStartByIndex,
+    rawEndByIndex,
+  };
+}
+
+function findPdfCollapsedTextRanges(index: PdfCollapsedTextIndex, text: string, matchAll = true) {
+  const normalizedText = buildSentenceHighlightKey(text);
+  if (!normalizedText) {
+    return [] as Array<{ start: number; end: number }>;
+  }
+
+  const ranges: Array<{ start: number; end: number }> = [];
+  let searchFrom = 0;
+
+  while (searchFrom <= index.text.length - normalizedText.length) {
+    const matchIndex = index.text.indexOf(normalizedText, searchFrom);
+    if (matchIndex === -1) {
+      break;
+    }
+
+    const rawStart = index.rawStartByIndex[matchIndex];
+    const rawEnd = index.rawEndByIndex[matchIndex + normalizedText.length - 1];
+    if (rawStart !== undefined && rawEnd !== undefined && rawEnd > rawStart) {
+      ranges.push({ start: rawStart, end: rawEnd });
+    }
+
+    searchFrom = matchAll ? matchIndex + normalizedText.length : matchIndex + 1;
+    if (!matchAll) {
+      break;
+    }
+  }
+
+  return ranges;
+}
+
+function buildPdfWordRanges(rawText: string, highlightMap: Map<string, VocabEntry>, highlightRegex: RegExp | null) {
+  if (!highlightRegex || !rawText.trim()) {
+    return [] as PdfWordRange[];
+  }
+
+  highlightRegex.lastIndex = 0;
+
+  return Array.from(rawText.matchAll(highlightRegex)).flatMap<PdfWordRange>((match) => {
+    const matchedText = match[0] ?? '';
+    const matchIndex = match.index ?? -1;
+    if (!matchedText || matchIndex < 0) {
+      return [];
+    }
+
+    const vocabWord = sanitizeSelectedWord(matchedText).toLowerCase();
+    if (!vocabWord || !highlightMap.has(vocabWord)) {
+      return [];
+    }
+
+    return [{ start: matchIndex, end: matchIndex + matchedText.length, vocabWord }];
   });
+}
+
+function buildPdfSentenceRanges(index: PdfCollapsedTextIndex, savedTranslations: TranslatedSentence[]) {
+  return savedTranslations.flatMap<PdfSentenceRange>((entry) => {
+    const sentenceKey = buildSentenceHighlightKey(entry.text);
+    if (!sentenceKey) {
+      return [];
+    }
+
+    return findPdfCollapsedTextRanges(index, entry.text).map((range) => ({
+      ...range,
+      sentenceKey,
+    }));
+  });
+}
+
+function buildPdfNoteRanges(index: PdfCollapsedTextIndex, savedNotes: ReadingNote[]) {
+  const groupedRanges = new Map<string, PdfNoteRange>();
+
+  for (const note of savedNotes) {
+    const quotedText = note.quotedText?.trim();
+    if (!quotedText) {
+      continue;
+    }
+
+    const [range] = findPdfCollapsedTextRanges(index, quotedText, false);
+    if (!range) {
+      continue;
+    }
+
+    const key = `${range.start}:${range.end}`;
+    const existingRange = groupedRanges.get(key);
+    if (existingRange) {
+      existingRange.notes.push(note);
+      continue;
+    }
+
+    groupedRanges.set(key, {
+      ...range,
+      notes: [note],
+    });
+  }
+
+  return [...groupedRanges.values()].sort((left, right) => left.start - right.start || left.end - right.end);
+}
+
+function applyPdfTextDecorations(
+  container: HTMLElement,
+  highlightMap: Map<string, VocabEntry>,
+  savedTranslations: TranslatedSentence[],
+  savedNotes: ReadingNote[],
+  onNoteClick?: (notes: ReadingNote[], element: HTMLElement) => void,
+) {
+  resetPdfTextDecorations(container);
+
+  const spans = getPdfTextSpans(container);
+  if (spans.length === 0) {
+    return;
+  }
+
+  const highlightRegex = buildHighlightRegex([...highlightMap.keys()]);
+  const spanRecords: PdfTextSpanRecord[] = [];
+  let offset = 0;
+
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i];
+    const rawText = span.textContent ?? '';
+    if (i > 0 && rawText && !rawText.startsWith(' ') && !spanRecords[i - 1].rawText.endsWith(' ')) {
+      // Insert a synthetic separator so cross-span sentences match the selected text
+      offset += 1;
+    }
+    const start = offset;
+    offset += rawText.length;
+    spanRecords.push({ span, rawText, start, end: offset });
+  }
+
+  const parts: string[] = [];
+  for (let i = 0; i < spanRecords.length; i += 1) {
+    if (i > 0 && spanRecords[i].start > spanRecords[i - 1].end) {
+      parts.push(' ');
+    }
+    parts.push(spanRecords[i].rawText);
+  }
+  const fullText = parts.join('');
+  const searchIndex = buildPdfCollapsedTextIndex(fullText);
+  const sentenceRanges = buildPdfSentenceRanges(searchIndex, savedTranslations);
+  const noteRanges = buildPdfNoteRanges(searchIndex, savedNotes);
+
+  for (const record of spanRecords) {
+    const wordRanges = buildPdfWordRanges(record.rawText, highlightMap, highlightRegex);
+    const sentenceRangesInSpan = sentenceRanges
+      .filter((range) => range.start < record.end && range.end > record.start)
+      .map((range) => ({
+        start: Math.max(range.start, record.start) - record.start,
+        end: Math.min(range.end, record.end) - record.start,
+        sentenceKey: range.sentenceKey,
+      }));
+    const noteRangesInSpan = noteRanges
+      .filter((range) => range.start < record.end && range.end > record.start)
+      .map((range) => ({
+        start: Math.max(range.start, record.start) - record.start,
+        end: Math.min(range.end, record.end) - record.start,
+        notes: range.notes,
+      }));
+
+    if (wordRanges.length === 0 && sentenceRangesInSpan.length === 0 && noteRangesInSpan.length === 0) {
+      continue;
+    }
+
+    const boundaries = new Set<number>([0, record.rawText.length]);
+    for (const range of wordRanges) {
+      boundaries.add(range.start);
+      boundaries.add(range.end);
+    }
+    for (const range of sentenceRangesInSpan) {
+      boundaries.add(range.start);
+      boundaries.add(range.end);
+    }
+    for (const range of noteRangesInSpan) {
+      boundaries.add(range.start);
+      boundaries.add(range.end);
+    }
+
+    const sortedBoundaries = [...boundaries].sort((left, right) => left - right);
+    const fragment = document.createDocumentFragment();
+
+    for (let boundaryIndex = 0; boundaryIndex < sortedBoundaries.length - 1; boundaryIndex += 1) {
+      const segmentStart = sortedBoundaries[boundaryIndex];
+      const segmentEnd = sortedBoundaries[boundaryIndex + 1];
+      if (segmentEnd <= segmentStart) {
+        continue;
+      }
+
+      const segmentText = record.rawText.slice(segmentStart, segmentEnd);
+      if (!segmentText) {
+        continue;
+      }
+
+      const activeWordRange = wordRanges.find((range) => segmentStart >= range.start && segmentEnd <= range.end) ?? null;
+      const activeSentenceRange = sentenceRangesInSpan.find((range) => segmentStart >= range.start && segmentEnd <= range.end) ?? null;
+      const activeNoteRanges = noteRangesInSpan.filter((range) => range.start < segmentEnd && range.end > segmentStart);
+
+      if (!activeWordRange && !activeSentenceRange && activeNoteRanges.length === 0) {
+        fragment.appendChild(document.createTextNode(segmentText));
+      } else {
+        const decoratedSpan = document.createElement('span');
+        decoratedSpan.dataset.pdfHighlightFragment = 'true';
+        decoratedSpan.textContent = segmentText;
+
+        if (activeWordRange) {
+          decoratedSpan.classList.add('pdf-saved-vocab-highlight');
+          decoratedSpan.dataset.vocabWord = activeWordRange.vocabWord;
+        }
+
+        if (activeSentenceRange) {
+          decoratedSpan.classList.add('pdf-saved-sentence-highlight');
+          decoratedSpan.dataset.sentenceText = activeSentenceRange.sentenceKey;
+        }
+
+        if (activeNoteRanges.length > 0) {
+          decoratedSpan.classList.add('pdf-note-underline');
+          const allNotes = activeNoteRanges.flatMap((r) => r.notes);
+          decoratedSpan.addEventListener('click', (e) => {
+            e.stopPropagation();
+            onNoteClick(allNotes, decoratedSpan);
+          });
+        }
+
+        fragment.appendChild(decoratedSpan);
+      }
+    }
+
+    record.span.dataset.pdfHighlightOriginalText = record.rawText;
+    record.span.replaceChildren(fragment);
+  }
 }
 
 function PdfInteractiveCanvasPage({
   bookId,
   pageNumber,
   highlightMap,
+  sentenceHighlightMap,
+  savedTranslations = [],
+  savedNotes = [],
   jumpToVocab = null,
   onJumpToVocabHandled,
-  onHighlightHover,
-  onHighlightLeave,
+  onHighlightClick,
+  onSentenceClick,
+  onNoteClick,
   onMouseUp,
 }: PdfInteractiveCanvasPageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -303,6 +507,10 @@ function PdfInteractiveCanvasPage({
   const [renderError, setRenderError] = useState('');
   const [pageSize, setPageSize] = useState({ width: 0, height: 0 });
   const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedTranslationsRef = useRef(savedTranslations);
+  savedTranslationsRef.current = savedTranslations;
+  const savedNotesRef = useRef(savedNotes);
+  savedNotesRef.current = savedNotes;
 
   useEffect(() => {
     return () => {
@@ -329,16 +537,22 @@ function PdfInteractiveCanvasPage({
       return;
     }
 
-    applyPdfTextHighlights(textLayer, highlightMap);
-  }, [highlightMap, pageNumber]);
+    applyPdfTextDecorations(
+      textLayer,
+      highlightMap,
+      savedTranslations,
+      savedNotes,
+      onNoteClick,
+    );
+  }, [highlightMap, onNoteClick, pageNumber, savedNotes, savedTranslations]);
 
   useEffect(() => {
     const textLayer = textLayerRef.current;
-    if (!textLayer || !onHighlightHover || !onHighlightLeave) {
+    if (!textLayer || !onHighlightClick) {
       return;
     }
 
-    const handleMouseOver = (event: MouseEvent) => {
+    const handleClick = (event: MouseEvent) => {
       const target = event.target instanceof Element
         ? event.target.closest<HTMLElement>('.pdf-saved-vocab-highlight[data-vocab-word]')
         : null;
@@ -352,35 +566,47 @@ function PdfInteractiveCanvasPage({
         return;
       }
 
-      onHighlightHover(entry, target.getBoundingClientRect());
+      event.stopPropagation();
+      onHighlightClick(entry, target.getBoundingClientRect());
     };
 
-    const handleMouseOut = (event: MouseEvent) => {
+    textLayer.addEventListener('click', handleClick);
+
+    return () => {
+      textLayer.removeEventListener('click', handleClick);
+    };
+  }, [highlightMap, onHighlightClick, pageNumber]);
+
+  useEffect(() => {
+    const textLayer = textLayerRef.current;
+    if (!textLayer || !onSentenceClick) {
+      return;
+    }
+
+    const handleClick = (event: MouseEvent) => {
       const target = event.target instanceof Element
-        ? event.target.closest<HTMLElement>('.pdf-saved-vocab-highlight[data-vocab-word]')
+        ? event.target.closest<HTMLElement>('.pdf-saved-sentence-highlight[data-sentence-text]')
         : null;
       if (!target || !textLayer.contains(target)) {
         return;
       }
 
-      const relatedHighlight = event.relatedTarget instanceof Element
-        ? event.relatedTarget.closest<HTMLElement>('.pdf-saved-vocab-highlight[data-vocab-word]')
-        : null;
-      if (relatedHighlight && textLayer.contains(relatedHighlight)) {
+      const sentenceKey = target.dataset.sentenceText;
+      const entry = sentenceKey ? sentenceHighlightMap.get(sentenceKey) : undefined;
+      if (!entry) {
         return;
       }
 
-      onHighlightLeave();
+      event.stopPropagation();
+      onSentenceClick(entry, target.getBoundingClientRect());
     };
 
-    textLayer.addEventListener('mouseover', handleMouseOver);
-    textLayer.addEventListener('mouseout', handleMouseOut);
+    textLayer.addEventListener('click', handleClick);
 
     return () => {
-      textLayer.removeEventListener('mouseover', handleMouseOver);
-      textLayer.removeEventListener('mouseout', handleMouseOut);
+      textLayer.removeEventListener('click', handleClick);
     };
-  }, [highlightMap, onHighlightHover, onHighlightLeave, pageNumber]);
+  }, [sentenceHighlightMap, onSentenceClick, pageNumber]);
 
   useEffect(() => {
     if (!jumpToVocab || isRendering || renderError) {
@@ -492,7 +718,13 @@ function PdfInteractiveCanvasPage({
         });
 
         await pdfTextLayer.render();
-        applyPdfTextHighlights(textLayer, highlightMap);
+        applyPdfTextDecorations(
+          textLayer,
+          highlightMap,
+          savedTranslationsRef.current,
+          savedNotesRef.current,
+          onNoteClick,
+        );
       } catch (error) {
         if (!cancelled) {
           setRenderError(error instanceof Error ? error.message : 'Failed to render this PDF page.');
@@ -541,6 +773,7 @@ export function PdfLayoutReader({
   book,
   savedVocab,
   savedTranslations,
+  savedNotes = [],
   onSaveVocab,
   onSaveTranslation,
   onDeleteTranslation,
@@ -553,15 +786,31 @@ export function PdfLayoutReader({
   const [isLoadingContent, setIsLoadingContent] = useState(true);
   const [contentError, setContentError] = useState('');
   const [pageNumber, setPageNumber] = useState(Math.max(book.currentPage || 1, 1));
+  const [noteClick, setNoteClick] = useState<{ notes: ReadingNote[]; top: number; left?: number } | null>(null);
+  const [sentenceClick, setSentenceClick] = useState<{ entry: TranslatedSentence; top: number; left?: number } | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+
+  const handleNoteClick = useCallback((notes: ReadingNote[], element: HTMLElement) => {
+    setSentenceClick(null);
+    setVocabClick(null);
+    setSentenceSelection(null);
+    setSelectionAction(null);
+    const panelPosition = getLookupPanelPosition(
+      element.getBoundingClientRect(),
+      readerShellRef.current?.getBoundingClientRect(),
+    );
+    setNoteClick((prev) => {
+      const sameNotes = prev && prev.notes.length === notes.length && prev.notes.every((n, i) => n.id === notes[i]?.id);
+      return sameNotes ? null : { notes, top: panelPosition.top, left: panelPosition.left };
+    });
+  }, []);
   const [bookmarkSyncError, setBookmarkSyncError] = useState('');
 
   const [selection, setSelection] = useState<SelectionState | null>(null);
-  const [sentenceSelection, setSentenceSelection] = useState<{ text: string; pageNumber: number } | null>(null);
+  const [sentenceSelection, setSentenceSelection] = useState<{ text: string; pageNumber: number; panelTop?: number; panelLeft?: number } | null>(null);
   const [selectionAction, setSelectionAction] = useState<'translate' | 'reflect' | null>(null);
-  const [vocabHover, setVocabHover] = useState<{ entry: VocabEntry; panelTop: number; panelLeft?: number } | null>(null);
+  const [vocabClick, setVocabClick] = useState<{ entry: VocabEntry; panelTop: number; panelLeft?: number } | null>(null);
   const readerShellRef = useRef<HTMLDivElement>(null);
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -603,21 +852,21 @@ export function PdfLayoutReader({
   }, [book.currentPage, book.id]);
 
   useEffect(() => {
-    setVocabHover(null);
+    setVocabClick(null);
+    setSentenceClick(null);
+    setNoteClick(null);
   }, [pageNumber]);
 
   useEffect(() => {
     if (selection || sentenceSelection) {
-      setVocabHover(null);
+      setVocabClick(null);
+      setSentenceClick(null);
+      setNoteClick(null);
     }
   }, [selection, sentenceSelection]);
 
   useEffect(() => {
-    return () => {
-      if (hoverTimerRef.current) {
-        clearTimeout(hoverTimerRef.current);
-      }
-    };
+    return () => {};
   }, []);
 
   useEffect(() => {
@@ -648,17 +897,27 @@ export function PdfLayoutReader({
     return new Map([...vocabHighlightMap.entries()].filter(([term]) => !/\s/.test(term)));
   }, [vocabHighlightMap]);
 
-  const handleVocabHover = useCallback((entry: VocabEntry, rect: DOMRect) => {
-    if (hoverTimerRef.current) {
-      clearTimeout(hoverTimerRef.current);
+  const sentenceHighlightMap = useMemo(() => {
+    const map = new Map<string, TranslatedSentence>();
+    for (const entry of savedTranslations) {
+      const key = buildSentenceHighlightKey(entry.text);
+      if (key) map.set(key, entry);
     }
+    return map;
+  }, [savedTranslations]);
 
+  const handleVocabClick = useCallback((entry: VocabEntry, rect: DOMRect) => {
     const panelPosition = getLookupPanelPosition(rect, readerShellRef.current?.getBoundingClientRect());
-    setVocabHover({ entry, panelTop: panelPosition.top, panelLeft: panelPosition.left });
+    setVocabClick((prev) => prev?.entry.id === entry.id ? null : { entry, panelTop: panelPosition.top, panelLeft: panelPosition.left });
+    setSentenceClick(null);
+    setNoteClick(null);
   }, []);
 
-  const handleVocabLeave = useCallback(() => {
-    hoverTimerRef.current = setTimeout(() => setVocabHover(null), 200);
+  const handleSentenceClick = useCallback((entry: TranslatedSentence, rect: DOMRect) => {
+    const panelPosition = getLookupPanelPosition(rect, readerShellRef.current?.getBoundingClientRect());
+    setSentenceClick((prev) => prev?.entry.id === entry.id ? null : { entry, top: panelPosition.top, left: panelPosition.left });
+    setVocabClick(null);
+    setNoteClick(null);
   }, []);
 
   const toggleBookmarkSidebar = useCallback(() => {
@@ -668,7 +927,9 @@ export function PdfLayoutReader({
   const updatePage = useCallback((nextPageNumber: number) => {
     const clampedPageNumber = Math.min(Math.max(nextPageNumber, 1), totalPages);
     setPageNumber(clampedPageNumber);
-    setVocabHover(null);
+    setVocabClick(null);
+    setSentenceClick(null);
+    setNoteClick(null);
     setSelection(null);
     setSentenceSelection(null);
     setSelectionAction(null);
@@ -783,7 +1044,15 @@ export function PdfLayoutReader({
 
     if (/\s/.test(trimmedRaw)) {
       setSelection(null);
-      setSentenceSelection({ text: trimmedRaw, pageNumber: selectedPageNumber });
+      // Extract text directly from PDF text layer spans so it matches the decoration source
+      const textLayer = pageElement?.querySelector<HTMLElement>('.pdf-text-layer') ?? undefined;
+      const pdfText = domSelection && textLayer ? extractSelectedTextFromPdfSpans(domSelection, textLayer) : trimmedRaw;
+      const selectionText = pdfText || trimmedRaw;
+      const panelPosition = getLookupPanelPosition(
+        range?.getBoundingClientRect(),
+        readerShellRef.current?.getBoundingClientRect(),
+      );
+      setSentenceSelection({ text: selectionText, pageNumber: selectedPageNumber, panelTop: panelPosition.top, panelLeft: panelPosition.left });
       return;
     }
 
@@ -969,15 +1238,42 @@ export function PdfLayoutReader({
               bookId={book.id}
               pageNumber={pageNumber}
               highlightMap={pdfHighlightMap}
+              sentenceHighlightMap={sentenceHighlightMap}
+              savedTranslations={savedTranslations.filter(t => t.pageNumber === pageNumber)}
+              savedNotes={savedNotes.filter(n => n.pageNumber === pageNumber)}
               jumpToVocab={jumpToVocab && jumpToVocab.pageNumber === pageNumber ? jumpToVocab : null}
               onJumpToVocabHandled={onJumpToVocabHandled}
-              onHighlightHover={handleVocabHover}
-              onHighlightLeave={handleVocabLeave}
+              onHighlightClick={handleVocabClick}
+              onSentenceClick={handleSentenceClick}
+              onNoteClick={handleNoteClick}
               onMouseUp={handlePdfSelection}
             />
           </div>
         </div>
       </div>
+
+      {/* PDF Reflection Tooltip */}
+      <AnimatePresence>
+        {noteClick && (
+          <motion.div
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 4 }}
+            className="fixed z-[199] w-[min(22rem,calc(100vw-1.5rem))] bg-surface rounded-2xl shadow-2xl border border-accent/20 p-4 space-y-3 max-h-[60vh] overflow-y-auto"
+            style={{
+              top: `${noteClick.top}px`,
+              left: noteClick.left !== undefined ? `${noteClick.left}px` : undefined,
+              right: noteClick.left === undefined ? '1.5rem' : undefined,
+            }}
+          >
+            {noteClick.notes.map((note, i) => (
+              <div key={note.id} className={i > 0 ? 'pt-3 border-t border-border/60' : ''}>
+                <p className="text-xs text-text-primary leading-relaxed">{note.reflection}</p>
+              </div>
+            ))}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <ReaderFloatingControls items={floatingControls} anchorRef={readerShellRef} />
 
@@ -996,6 +1292,25 @@ export function PdfLayoutReader({
             panelLeft={selection.panelLeft}
             onSaveVocab={onSaveVocab}
             onClose={() => setSelection(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {(sentenceSelection || vocabClick || sentenceClick || noteClick) && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[150]"
+            onMouseDown={() => {
+              window.getSelection()?.removeAllRanges();
+              setSelectionAction(null);
+              setSentenceSelection(null);
+              setVocabClick(null);
+              setSentenceClick(null);
+              setNoteClick(null);
+            }}
           />
         )}
       </AnimatePresence>
@@ -1031,6 +1346,8 @@ export function PdfLayoutReader({
             pageNumber={sentenceSelection.pageNumber}
             language={book.language}
             bookId={book.id}
+            panelTop={sentenceSelection.panelTop}
+            panelLeft={sentenceSelection.panelLeft}
             onSaveTranslation={onSaveTranslation}
             onClose={() => {
               setSelectionAction(null);
@@ -1046,6 +1363,8 @@ export function PdfLayoutReader({
             text={sentenceSelection.text}
             pageNumber={sentenceSelection.pageNumber}
             bookId={book.id}
+            panelTop={sentenceSelection.panelTop}
+            panelLeft={sentenceSelection.panelLeft}
             onSave={(note) => {
               onSaveReflection(note);
             }}
@@ -1057,18 +1376,32 @@ export function PdfLayoutReader({
         )}
       </AnimatePresence>
 
-      {vocabHover && !selection && !sentenceSelection && (
-        <SavedVocabLookupPanel
-          entry={vocabHover.entry}
-          language={book.language}
-          position={{ top: vocabHover.panelTop, left: vocabHover.panelLeft }}
-          onClose={() => setVocabHover(null)}
-          onMouseEnter={() => {
-            if (hoverTimerRef.current) {
-              clearTimeout(hoverTimerRef.current);
-            }
+      {sentenceClick && !selection && !sentenceSelection && (
+        <div
+          className="fixed z-[199] w-[min(22rem,calc(100vw-1.5rem))]"
+          style={{
+            top: `${sentenceClick.top}px`,
+            left: sentenceClick.left !== undefined ? `${sentenceClick.left}px` : undefined,
+            right: sentenceClick.left === undefined ? '1.5rem' : undefined,
           }}
-          onMouseLeave={handleVocabLeave}
+        >
+          <div className="bg-surface rounded-2xl shadow-2xl border border-yellow-300/60 overflow-hidden">
+            <div className="px-5 py-3 border-b border-bg bg-bg/60">
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted">Translation · Page {sentenceClick.entry.pageNumber}</p>
+            </div>
+            <div className="px-5 py-4">
+              <p className="text-sm text-text-primary leading-relaxed">{sentenceClick.entry.translation}</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {vocabClick && !selection && !sentenceSelection && (
+        <SavedVocabLookupPanel
+          entry={vocabClick.entry}
+          language={book.language}
+          position={{ top: vocabClick.panelTop, left: vocabClick.panelLeft }}
+          onClose={() => setVocabClick(null)}
         />
       )}
     </div>

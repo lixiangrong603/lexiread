@@ -22,6 +22,7 @@ export interface Book {
   contentType?: 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO';
   collection?: string;
   sourceFileName?: string;
+  sourceUrl?: string;
   importStatus?: 'ready' | 'failed' | 'processing';
   importError?: string;
   createdAt: string;
@@ -98,6 +99,7 @@ export interface ParsedBookContent {
   extractedAt: string;
   audioUrl?: string;
   durationMs?: number;
+  sourceUrl?: string;
 }
 
 export interface LookupResult {

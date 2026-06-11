@@ -7,7 +7,7 @@ import { SavedVocabLookupPanel, getLookupPanelPosition } from './SavedVocabLooku
 import { DictionaryPanel } from './DictionaryPanel';
 import { TranslationPanel } from './TranslationPanel';
 import { ReflectionPanel } from './ReflectionPanel';
-import { sanitizeHighlightTerm, buildSentenceHighlightKey, normalizeHighlightTerm } from './highlightUtils';
+import { buildSentenceHighlightKey, buildHighlightMap, buildHighlightRegex } from './highlightUtils';
 import { useAudioSync } from '../../hooks/useAudioSync';
 import { formatTime } from './AudioPlayerBar';
 
@@ -16,114 +16,16 @@ interface DocumentReaderProps {
   book: Book;
   savedVocab: VocabEntry[];
   savedTranslations: TranslatedSentence[];
+  savedNotes?: ReadingNote[];
   onSaveVocab: (entry: VocabEntry) => void;
   onSaveTranslation: (entry: TranslatedSentence) => void;
-  onDeleteTranslation: (id: string) => void;
+  onDeleteTranslation?: (id: string) => void;
   onUpdateBook: (book: Book) => void;
   onSaveReflection: (note: ReadingNote) => void;
   jumpToVocab?: JumpTarget | null;
   onJumpToVocabHandled?: () => void;
 }
 
-function buildHighlightMap(savedVocab: VocabEntry[]): Map<string, VocabEntry> {
-  const map = new Map<string, VocabEntry>();
-  // Fallback to context-derived surface forms for older entries that predate originalWord.
-  for (const entry of savedVocab) {
-    for (const term of extractContextHighlightTerms(entry)) {
-      registerHighlightTerm(map, term, entry);
-    }
-  }
-  // matchedTerm entries (lowest priority)
-  for (const entry of savedVocab) {
-    if (entry.matchedTerm && entry.matchedTerm.toLowerCase() !== entry.word.toLowerCase()) {
-      registerHighlightTerm(map, entry.matchedTerm, entry);
-    }
-  }
-  // originalWord = the surface form as it appeared in the text (medium priority)
-  for (const entry of savedVocab) {
-    if (entry.originalWord) {
-      registerHighlightTerm(map, entry.originalWord, entry);
-    }
-  }
-  // exact saved words (highest priority)
-  for (const entry of savedVocab) {
-    registerHighlightTerm(map, entry.word, entry, true);
-  }
-  return map;
-}
-
-function buildHighlightRegex(terms: string[]): RegExp | null {
-  if (terms.length === 0) return null;
-  const sorted = [...terms].sort((a, b) => b.length - a.length);
-  const escaped = sorted.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  try {
-    return new RegExp(`(?<![\\p{L}\\p{N}])(${escaped.join('|')})(?![\\p{L}\\p{N}])`, 'giu');
-  } catch {
-    return null;
-  }
-}
-
-function isLikelyWordVariant(candidate: string, base: string) {
-  if (!candidate || !base) {
-    return false;
-  }
-
-  if (candidate === base) {
-    return true;
-  }
-
-  if (Math.max(candidate.length, base.length) < 4) {
-    return false;
-  }
-
-  const singularize = (term: string) => term.replace(/[sx]$/u, '');
-  return singularize(candidate) === base || candidate === singularize(base);
-}
-
-function extractContextHighlightTerms(entry: VocabEntry) {
-  if (!entry.context) {
-    return [];
-  }
-
-  const baseTerms = [entry.originalWord, entry.matchedTerm, entry.word]
-    .filter((term): term is string => Boolean(term && term.trim()))
-    .map(normalizeHighlightTerm);
-
-  if (baseTerms.length === 0) {
-    return [];
-  }
-
-  const extractedTerms = new Set<string>();
-  const contextTokens = entry.context.match(/[\p{L}\p{N}'’-]+/gu) ?? [];
-
-  for (const token of contextTokens) {
-    const normalizedToken = normalizeHighlightTerm(token);
-    if (!normalizedToken) {
-      continue;
-    }
-
-    if (baseTerms.some((base) => isLikelyWordVariant(normalizedToken, base))) {
-      extractedTerms.add(sanitizeHighlightTerm(token).toLowerCase());
-    }
-  }
-
-  return [...extractedTerms];
-}
-
-function registerHighlightTerm(map: Map<string, VocabEntry>, term: string | undefined, entry: VocabEntry, overwrite = false) {
-  if (!term) {
-    return;
-  }
-
-  const key = sanitizeHighlightTerm(term).toLowerCase();
-  if (!key) {
-    return;
-  }
-
-  if (overwrite || !map.has(key)) {
-    map.set(key, entry);
-  }
-}
 
 function buildSentenceHighlightMap(savedTranslations: TranslatedSentence[]): Map<string, TranslatedSentence> {
   const map = new Map<string, TranslatedSentence>();
@@ -148,8 +50,7 @@ function tokenizeParagraph(
   text: string,
   highlightMap: Map<string, VocabEntry>,
   regex: RegExp,
-  onHover: (entry: VocabEntry, rect: DOMRect) => void,
-  onLeave: () => void,
+  onClick: (entry: VocabEntry, rect: DOMRect) => void,
 ): React.ReactNode[] {
   const parts = text.split(regex);
   return parts.flatMap<React.ReactNode>((part, i) => {
@@ -159,13 +60,13 @@ function tokenizeParagraph(
       return [(
         <mark
           key={i}
-          className="vocab-highlight"
+          className="vocab-highlight cursor-pointer"
           data-vocab-word={part.toLowerCase()}
-          onMouseEnter={(e) => {
+          onClick={(e) => {
+            e.stopPropagation();
             const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            onHover(entry, rect);
+            onClick(entry, rect);
           }}
-          onMouseLeave={onLeave}
         >
           {part}
         </mark>
@@ -180,10 +81,8 @@ function tokenizeSentenceParagraph(
   sentenceEntry: TranslatedSentence,
   wordMap: Map<string, VocabEntry>,
   wordRegex: RegExp | null,
-  onWordHover: (entry: VocabEntry, rect: DOMRect) => void,
-  onWordLeave: () => void,
-  onSentenceHover: (entry: TranslatedSentence, top: number) => void,
-  onSentenceLeave: () => void,
+  onWordClick: (entry: VocabEntry, rect: DOMRect) => void,
+  onSentenceClick: (entry: TranslatedSentence, rect: DOMRect) => void,
   keyPrefix: string,
 ): React.ReactNode[] {
   const sentenceKey = buildSentenceHighlightKey(sentenceEntry.text);
@@ -206,13 +105,13 @@ function tokenizeSentenceParagraph(
     return [(
       <span
         key={`${keyPrefix}_sentence`}
-        className="sentence-highlight"
+        className="sentence-highlight cursor-pointer"
         {...getSentenceDataProps()}
-        onMouseEnter={(e) => {
+        onClick={(e) => {
+          e.stopPropagation();
           const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-          onSentenceHover(sentenceEntry, rect.top);
+          onSentenceClick(sentenceEntry, rect);
         }}
-        onMouseLeave={onSentenceLeave}
       >
         {text}
       </span>
@@ -230,14 +129,14 @@ function tokenizeSentenceParagraph(
       return [(
         <mark
           key={`${keyPrefix}_word_${index}`}
-          className="vocab-highlight sentence-highlight-inline"
+          className="vocab-highlight sentence-highlight-inline cursor-pointer"
           data-vocab-word={part.toLowerCase()}
           {...getSentenceDataProps()}
-          onMouseEnter={(e) => {
+          onClick={(e) => {
+            e.stopPropagation();
             const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            onWordHover(wordEntry, rect);
+            onWordClick(wordEntry, rect);
           }}
-          onMouseLeave={onWordLeave}
         >
           {part}
         </mark>
@@ -247,13 +146,13 @@ function tokenizeSentenceParagraph(
     return [(
       <span
         key={`${keyPrefix}_text_${index}`}
-        className="sentence-highlight"
+        className="sentence-highlight cursor-pointer"
         {...getSentenceDataProps()}
-        onMouseEnter={(e) => {
+        onClick={(e) => {
+          e.stopPropagation();
           const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-          onSentenceHover(sentenceEntry, rect.top);
+          onSentenceClick(sentenceEntry, rect);
         }}
-        onMouseLeave={onSentenceLeave}
       >
         {part}
       </span>
@@ -294,10 +193,8 @@ function tokenizeParagraphCombined(
   sentenceRegex: RegExp | null,
   wordMap: Map<string, VocabEntry>,
   wordRegex: RegExp | null,
-  onWordHover: (entry: VocabEntry, rect: DOMRect) => void,
-  onWordLeave: () => void,
-  onSentenceHover: (entry: TranslatedSentence, top: number) => void,
-  onSentenceLeave: () => void,
+  onWordClick: (entry: VocabEntry, rect: DOMRect) => void,
+  onSentenceClick: (entry: TranslatedSentence, rect: DOMRect) => void,
 ): React.ReactNode[] {
   const sentenceParts = sentenceRegex ? text.split(sentenceRegex) : [text];
   return sentenceParts.flatMap<React.ReactNode>((part, i) => {
@@ -309,15 +206,13 @@ function tokenizeParagraphCombined(
         sentenceEntry,
         wordMap,
         wordRegex,
-        onWordHover,
-        onWordLeave,
-        onSentenceHover,
-        onSentenceLeave,
+        onWordClick,
+        onSentenceClick,
         `sent_${i}`,
       );
     }
     if (wordRegex) {
-      return tokenizeParagraph(part, wordMap, wordRegex, onWordHover, onWordLeave);
+      return tokenizeParagraph(part, wordMap, wordRegex, onWordClick);
     }
     return [part];
   });
@@ -366,10 +261,14 @@ interface RenderHighlightContext {
   regex: RegExp | null;
   sentenceMap: Map<string, TranslatedSentence>;
   sentenceRegex: RegExp | null;
-  onHover: (entry: VocabEntry, rect: DOMRect) => void;
-  onLeave: () => void;
-  onSentenceHover: (entry: TranslatedSentence, top: number) => void;
-  onSentenceLeave: () => void;
+  onWordClick: (entry: VocabEntry, rect: DOMRect) => void;
+  onSentenceClick: (entry: TranslatedSentence, rect: DOMRect) => void;
+  noteSegments?: { text: string; notes: ReadingNote[] }[];
+  onNoteClick?: (target: HTMLElement) => void;
+}
+
+function arraysEqual(a: ReadingNote[], b: ReadingNote[]) {
+  return a.length === b.length && a.every((n, i) => n.id === b[i]?.id);
 }
 
 function renderAudioParagraph(
@@ -382,27 +281,60 @@ function renderAudioParagraph(
 ): { elements: React.ReactNode[]; consumed: number } {
   if (!pageWords || pageWords.length === 0) return { elements: [paragraph], consumed: 0 };
 
-  const { highlightMap, regex, sentenceMap, sentenceRegex, onHover, onLeave, onSentenceHover, onSentenceLeave } = highlightCtx;
+  const { highlightMap, regex, sentenceMap, sentenceRegex, onWordClick: onVocabClick, onSentenceClick, noteSegments, onNoteClick } = highlightCtx;
+
+  // Pre-compute note character ranges
+  const noteRanges: { start: number; end: number; notes: ReadingNote[] }[] = [];
+  if (noteSegments && noteSegments.length > 0 && onNoteClick) {
+    let searchFrom = 0;
+    for (const seg of noteSegments) {
+      const pos = paragraph.indexOf(seg.text, searchFrom);
+      if (pos >= 0) {
+        if (seg.notes.length > 0) {
+          noteRanges.push({ start: pos, end: pos + seg.text.length, notes: seg.notes });
+        }
+        searchFrom = pos + seg.text.length;
+      }
+    }
+  }
+
   const sentenceParts = sentenceRegex ? paragraph.split(sentenceRegex) : [paragraph];
-  const elements: React.ReactNode[] = [];
+  const groups: { nodes: React.ReactNode[]; notes: ReadingNote[] }[] = [];
   let cursor = 0;
+  let paragraphCharPos = 0;
 
   for (let si = 0; si < sentenceParts.length; si++) {
     const sentencePart = sentenceParts[si];
     if (!sentencePart) continue;
+
+    // Find sentence part position in paragraph for note alignment
+    const partStart = paragraph.indexOf(sentencePart, paragraphCharPos);
+    const partBasePos = partStart >= 0 ? partStart : paragraphCharPos;
 
     const sentenceEntry = sentenceMap.get(sentencePart.toLowerCase()) ?? undefined;
     const sentenceKey = sentenceEntry ? buildSentenceHighlightKey(sentenceEntry.text) : undefined;
     let hasAnchor = false;
 
     const segments = sentencePart.split(/(\s+|[^\p{L}\p{N}'-]+)/u);
+    let charPos = 0;
 
     for (let i = 0; i < segments.length; i++) {
       const token = segments[i];
       if (!token) continue;
 
+      const absCharPos = partBasePos + charPos;
+
       if (!/[\p{L}\p{N}'-]+/u.test(token)) {
-        elements.push(token);
+        // Determine note state at this position
+        const activeNotes = noteRanges
+          .filter(r => absCharPos >= r.start && absCharPos < r.end)
+          .flatMap(r => r.notes);
+        const lastGroup = groups.length > 0 ? groups[groups.length - 1] : null;
+        if (!lastGroup || !arraysEqual(lastGroup.notes, activeNotes)) {
+          groups.push({ nodes: [], notes: activeNotes });
+        }
+        groups[groups.length - 1].nodes.push(token);
+        charPos += token.length;
         continue;
       }
 
@@ -410,7 +342,15 @@ function renderAudioParagraph(
       cursor++;
 
       if (!timing) {
-        elements.push(token);
+        const activeNotes = noteRanges
+          .filter(r => absCharPos >= r.start && absCharPos < r.end)
+          .flatMap(r => r.notes);
+        const lastGroup = groups.length > 0 ? groups[groups.length - 1] : null;
+        if (!lastGroup || !arraysEqual(lastGroup.notes, activeNotes)) {
+          groups.push({ nodes: [], notes: activeNotes });
+        }
+        groups[groups.length - 1].nodes.push(token);
+        charPos += token.length;
         continue;
       }
 
@@ -436,33 +376,64 @@ function renderAudioParagraph(
         }
       }
 
-      elements.push(
+      const activeNotes = noteRanges
+        .filter(r => absCharPos >= r.start && absCharPos < r.end)
+        .flatMap(r => r.notes);
+      const lastGroup = groups.length > 0 ? groups[groups.length - 1] : null;
+      if (!lastGroup || !arraysEqual(lastGroup.notes, activeNotes)) {
+        groups.push({ nodes: [], notes: activeNotes });
+      }
+      groups[groups.length - 1].nodes.push(
         <span
           key={`w_${wordOffset + cursor}_${timing.startMs}`}
           data-start-ms={timing.startMs}
           data-end-ms={timing.endMs}
           {...dataAttrs}
-          className={highlightClasses.join(' ')}
-          onClick={() => onWordClick(timing.startMs)}
-          onMouseEnter={(e) => {
-            if (entry) onHover(entry, (e.currentTarget as HTMLElement).getBoundingClientRect());
-            if (sentenceEntry) onSentenceHover(sentenceEntry, (e.currentTarget as HTMLElement).getBoundingClientRect().top);
-          }}
-          onMouseLeave={() => {
-            if (entry) onLeave();
-            if (sentenceEntry) onSentenceLeave();
+          className={`${highlightClasses.join(' ')}${(entry || sentenceEntry) ? ' cursor-pointer' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onWordClick(timing.startMs);
+            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            if (entry) onVocabClick(entry, rect);
+            if (sentenceEntry) onSentenceClick(sentenceEntry, rect);
           }}
         >
           {token}
         </span>,
       );
+      charPos += token.length;
+    }
+
+    paragraphCharPos = partBasePos + sentencePart.length;
+  }
+
+  // Flatten groups into elements, wrapping note groups
+  const elements: React.ReactNode[] = [];
+  for (const group of groups) {
+    if (group.notes.length > 0 && onNoteClick) {
+      elements.push(
+        <span
+          key={`note_${group.notes.map(n => n.id).join('_')}_${elements.length}`}
+          className="reflection-inline cursor-pointer"
+          onClickCapture={(e) => {
+            e.stopPropagation();
+            onNoteClick(e.currentTarget as HTMLElement);
+          }}
+        >
+          {group.nodes}
+        </span>,
+      );
+    } else {
+      for (const node of group.nodes) {
+        elements.push(node);
+      }
     }
   }
 
   return { elements, consumed: cursor };
 }
 
-export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVocab, onSaveTranslation, onDeleteTranslation, onUpdateBook, onSaveReflection, jumpToVocab = null, onJumpToVocabHandled }: DocumentReaderProps) {
+export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes = [], onSaveVocab, onSaveTranslation, onUpdateBook, onSaveReflection, jumpToVocab = null, onJumpToVocabHandled }: DocumentReaderProps) {
   const [content, setContent] = useState<ParsedBookContent | null>(null);
   const [isLoadingContent, setIsLoadingContent] = useState(true);
   const [contentError, setContentError] = useState('');
@@ -471,9 +442,10 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<'toc' | 'bookmarks'>('toc');
   const [bookmarkSyncError, setBookmarkSyncError] = useState('');
-  const [vocabHover, setVocabHover] = useState<{ entry: VocabEntry; panelTop: number; panelLeft?: number } | null>(null);
-  const [sentenceHover, setSentenceHover] = useState<{ entry: TranslatedSentence; top: number } | null>(null);
-  const [sentenceSelection, setSentenceSelection] = useState<{ text: string; pageNumber: number } | null>(null);
+  const [vocabClick, setVocabClick] = useState<{ entry: VocabEntry; panelTop: number; panelLeft?: number } | null>(null);
+  const [sentenceClick, setSentenceClick] = useState<{ entry: TranslatedSentence; top: number; left?: number } | null>(null);
+  const [noteClick, setNoteClick] = useState<{ notes: ReadingNote[]; top: number; left?: number } | null>(null);
+  const [sentenceSelection, setSentenceSelection] = useState<{ text: string; pageNumber: number; panelTop?: number; panelLeft?: number } | null>(null);
   const [selectionAction, setSelectionAction] = useState<'translate' | 'reflect' | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -481,12 +453,11 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
   const [editTexts, setEditTexts] = useState<Record<number, string>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [isImportingSrt, setIsImportingSrt] = useState(false);
+  const [showRetranscribeConfirm, setShowRetranscribeConfirm] = useState(false);
   const srtInputRef = useRef<HTMLInputElement>(null);
   const [transcriptionProgress, setTranscriptionProgress] = useState<{ wordCount: number; estimatedProgress: number } | null>(null);
   const articleRef = useRef<HTMLElement>(null);
   const readerShellRef = useRef<HTMLDivElement>(null);
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sentenceHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isAudioBook = book.contentType === 'AUDIO' || book.contentType === 'VIDEO';
@@ -535,6 +506,12 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
               setContent(normalized);
               setIsLoadingContent(false);
               setIsTranscribing(false);
+              const isYouTube = !!(payload as any).sourceUrl;
+              if (isYouTube) {
+                // YouTube books without subtitles: show "Audio book ready" state
+                // so the user sees the audio player and Start Transcription button.
+                return;
+              }
               setContentError(payload.importError || 'Transcription completed, but no readable text was returned. Try Retry after checking the selected language and audio quality.');
               return;
             }
@@ -558,6 +535,17 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
           setIsTranscribing(false);
           setContent(normalized);
           setIsLoadingContent(false);
+
+          if (book.importStatus === 'processing' && normalized.pages.length > 0) {
+            onUpdateBook({
+              ...book,
+              totalPages: normalized.pages.length,
+              currentPage: 1,
+              importStatus: 'ready' as const,
+              importError: undefined,
+              updatedAt: new Date().toISOString(),
+            });
+          }
         }
       } catch (error) {
         if (!cancelled) {
@@ -642,6 +630,45 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
   const activeBookmark = activePage
     ? bookmarks.find((bookmark) => bookmark.pageNumber === activePage.pageNumber) ?? null
     : null;
+  const pageNotes = activePage ? savedNotes.filter(n => n.pageNumber === activePage.pageNumber) : [];
+
+  const paragraphNoteSegments = useMemo(() => {
+    if (pageNotes.length === 0) return null;
+    const map = new Map<number, { text: string; notes: ReadingNote[] }[]>();
+    for (let idx = 0; idx < renderedParagraphs.length; idx++) {
+      const paragraph = renderedParagraphs[idx];
+      const paraNotes = pageNotes.filter(n => n.quotedText && paragraph.includes(n.quotedText));
+      if (paraNotes.length === 0) continue;
+      const boundaries = new Set<number>([0, paragraph.length]);
+      const noteSpans: { start: number; end: number; notes: ReadingNote[] }[] = [];
+      for (const n of paraNotes) {
+        const qt = n.quotedText!;
+        let searchFrom = 0;
+        while (true) {
+          const found = paragraph.indexOf(qt, searchFrom);
+          if (found === -1) break;
+          boundaries.add(found);
+          boundaries.add(found + qt.length);
+          noteSpans.push({ start: found, end: found + qt.length, notes: [n] });
+          searchFrom = found + 1;
+        }
+      }
+      const sorted = [...boundaries].sort((a, b) => a - b);
+      const segments: { text: string; notes: ReadingNote[] }[] = [];
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const s = sorted[i];
+        const e = sorted[i + 1];
+        if (e <= s) continue;
+        const segText = paragraph.slice(s, e);
+        if (!segText) continue;
+        const covering = noteSpans.filter(ns => s >= ns.start && e <= ns.end).flatMap(ns => ns.notes);
+        segments.push({ text: segText, notes: covering });
+      }
+      map.set(idx, segments);
+    }
+    return map;
+  }, [pageNotes, renderedParagraphs]);
+
   const canToggleSidebar = tocEntries.length > 0 || bookmarks.length > 0 || sidebarTab === 'bookmarks';
   const shouldShowSidebar = isSidebarOpen && (tocEntries.length > 0 || bookmarks.length > 0 || sidebarTab === 'bookmarks');
 
@@ -662,15 +689,13 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     return currentEntry;
   }, [activePage, tocEntries]);
 
-  // Clear hover popup on page change
-  useEffect(() => { setVocabHover(null); }, [pageIndex]);
-  // Clear hover popup when selection popup opens
-  useEffect(() => { if (selection) setVocabHover(null); }, [selection]);
+  // Clear click popup on page change
+  useEffect(() => { setVocabClick(null); setSentenceClick(null); setNoteClick(null); }, [pageIndex]);
+  // Clear click popup when selection popup opens
+  useEffect(() => { if (selection) { setVocabClick(null); setSentenceClick(null); setNoteClick(null); } }, [selection]);
 
   useEffect(() => {
     return () => {
-      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-      if (sentenceHoverTimerRef.current) clearTimeout(sentenceHoverTimerRef.current);
       if (jumpHighlightTimerRef.current) clearTimeout(jumpHighlightTimerRef.current);
     };
   }, []);
@@ -858,8 +883,13 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
       const pageNumber = Number(pageElement?.dataset.pageNumber || 0);
       if (!pageNumber || !content) return;
 
+      const panelPosition = getLookupPanelPosition(
+        range?.getBoundingClientRect(),
+        readerShellRef.current?.getBoundingClientRect(),
+      );
+
       setSelection(null);
-      setSentenceSelection({ text: trimmedRaw, pageNumber });
+      setSentenceSelection({ text: trimmedRaw, pageNumber, panelTop: panelPosition.top, panelLeft: panelPosition.left });
       return;
     }
 
@@ -906,23 +936,41 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     });
   };
 
-  const handleVocabHover = useCallback((entry: VocabEntry, rect: DOMRect) => {
-    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+  const handleVocabClick = useCallback((entry: VocabEntry, rect: DOMRect) => {
     const panelPosition = getLookupPanelPosition(rect, readerShellRef.current?.getBoundingClientRect());
-    setVocabHover({ entry, panelTop: panelPosition.top, panelLeft: panelPosition.left });
+    setVocabClick((prev) => prev?.entry.id === entry.id ? null : { entry, panelTop: panelPosition.top, panelLeft: panelPosition.left });
+    setSentenceClick(null);
+    setNoteClick(null);
   }, []);
 
-  const handleVocabLeave = useCallback(() => {
-    hoverTimerRef.current = setTimeout(() => setVocabHover(null), 200);
+  const handleSentenceClick = useCallback((entry: TranslatedSentence, rect: DOMRect) => {
+    const panelPosition = getLookupPanelPosition(rect, readerShellRef.current?.getBoundingClientRect());
+    setSentenceClick((prev) => prev?.entry.id === entry.id ? null : { entry, top: panelPosition.top, left: panelPosition.left });
+    setVocabClick(null);
+    setNoteClick(null);
   }, []);
 
-  const handleSentenceHover = useCallback((entry: TranslatedSentence, top: number) => {
-    if (sentenceHoverTimerRef.current) clearTimeout(sentenceHoverTimerRef.current);
-    setSentenceHover({ entry, top });
+  const handleNoteClick = useCallback((target: HTMLElement) => {
+    const notes = pageNotes.filter(n => n.quotedText && (target.textContent ?? '').includes(n.quotedText));
+    if (notes.length === 0) return;
+    setVocabClick(null);
+    setSentenceClick(null);
+    setSentenceSelection(null);
+    setSelectionAction(null);
+    const rect = target.getBoundingClientRect();
+    const panelPosition = getLookupPanelPosition(rect, readerShellRef.current?.getBoundingClientRect());
+    setNoteClick((prev) => {
+      const sameNotes = prev && prev.notes.length === notes.length && prev.notes.every((n, i) => n.id === notes[i]?.id);
+      return sameNotes ? null : { notes, top: panelPosition.top, left: panelPosition.left };
+    });
+  }, [pageNotes]);
+
+  const handleNoteHover = useCallback((target: HTMLElement) => {
+    // no-op: hover no longer shows popup
   }, []);
 
-  const handleSentenceLeave = useCallback(() => {
-    sentenceHoverTimerRef.current = setTimeout(() => setSentenceHover(null), 200);
+  const handleNoteLeave = useCallback(() => {
+    // no-op: hover no longer hides popup
   }, []);
 
   if (isLoadingContent) {
@@ -936,75 +984,8 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     );
   }
 
-  if (contentError || !content || !activePage) {
-    const isAudioProcessing = isAudioBook && content && content.pages.length === 0 && !contentError && isTranscribing;
-    const isAudioWaiting = isAudioBook && content && content.pages.length === 0 && !contentError && !isTranscribing;
+  if (contentError || (!content && !isLoadingContent)) {
     const isAudioError = isAudioBook && (contentError || book.importStatus === 'failed');
-
-    if (isAudioWaiting) {
-      return (
-        <div className="bg-surface border border-border rounded-3xl min-h-[420px] shadow-sm flex items-center justify-center p-8">
-          <div className="flex flex-col items-center gap-5 max-w-sm text-center">
-            <p className="text-sm font-bold text-text-primary">Audio book ready</p>
-            <p className="text-xs text-text-secondary leading-relaxed">
-              This book hasn't been transcribed yet. You can play the audio now, or start transcription to enable word-synced reading.
-            </p>
-            <div className="flex items-center gap-3">
-              <button
-                onClick={async () => {
-                  try {
-                    const r = await fetch(`/api/books/${book.id}/transcribe`, { method: 'POST' });
-                    if (r.ok) {
-                      setIsTranscribing(true);
-                      setContentError('');
-                      setRetryCount((c) => c + 1);
-                    }
-                  } catch { /* ignore */ }
-                }}
-                className="px-5 py-2.5 bg-accent text-white rounded-full text-xs font-bold hover:bg-opacity-90 transition-all"
-              >
-                Start Transcription
-              </button>
-              <button
-                onClick={() => srtInputRef.current?.click()}
-                disabled={isImportingSrt}
-                className="px-5 py-2.5 border border-border text-text-secondary rounded-full text-xs font-bold hover:bg-bg transition-all disabled:opacity-50"
-              >
-                {isImportingSrt ? 'Importing...' : 'Import SRT'}
-              </button>
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    if (isAudioProcessing) {
-      const pct = transcriptionProgress ? Math.round(transcriptionProgress.estimatedProgress * 100) : 0;
-      return (
-        <div className="bg-surface border border-border rounded-3xl min-h-[420px] shadow-sm flex items-center justify-center p-8">
-          <div className="flex flex-col items-center gap-4 w-72">
-            <Loader2 size={24} className="animate-spin text-accent" />
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-text-secondary">Transcribing audio...</p>
-            {transcriptionProgress && (
-              <>
-                <div className="w-full bg-border rounded-full h-2 overflow-hidden">
-                  <div
-                    className="h-full bg-accent rounded-full transition-all duration-500 ease-out"
-                    style={{ width: `${Math.max(pct, 2)}%` }}
-                  />
-                </div>
-                <p className="text-[11px] text-text-muted">
-                  {transcriptionProgress.wordCount.toLocaleString()} words recognized{pct > 0 ? ` · ${pct}%` : ''}
-                </p>
-              </>
-            )}
-            {!transcriptionProgress && (
-              <p className="text-[11px] text-text-muted">This may take a few minutes depending on file size.</p>
-            )}
-          </div>
-        </div>
-      );
-    }
 
     return (
       <div className="bg-surface border border-border rounded-3xl min-h-[420px] shadow-sm flex items-center justify-center p-8 text-center">
@@ -1035,6 +1016,9 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
     );
   }
 
+  const isAudioProcessing = isAudioBook && content && content.pages.length === 0 && !contentError && isTranscribing;
+  const isAudioWaiting = isAudioBook && content && content.pages.length === 0 && !contentError && !isTranscribing;
+
   return (
     <div ref={readerShellRef} className="relative">
       <div className="bg-surface border-border rounded-3xl overflow-hidden min-h-[520px] flex flex-col shadow-sm border">
@@ -1043,8 +1027,12 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
             <div>
               <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.2em] text-text-muted">
                 <span>{book.contentType} Reader</span>
-                <span className="w-1 h-1 rounded-full bg-text-muted/40" />
-                <span>{activePage.label}</span>
+                {activePage && (
+                  <>
+                    <span className="w-1 h-1 rounded-full bg-text-muted/40" />
+                    <span>{activePage.label}</span>
+                  </>
+                )}
               </div>
               {bookmarkSyncError ? (
                 <p className="text-[11px] text-red-500 mt-2">{bookmarkSyncError}</p>
@@ -1100,6 +1088,14 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
                       title="Import SRT"
                     >
                       <span className="text-[7px] font-bold">SRT</span>
+                    </button>
+                    <button
+                      onClick={() => setShowRetranscribeConfirm(true)}
+                      className="w-6 h-6 rounded-full border border-border flex items-center justify-center text-text-secondary hover:bg-bg transition-colors flex-shrink-0"
+                      aria-label="Re-transcribe audio"
+                      title="Re-transcribe"
+                    >
+                      <span className="text-[7px] font-bold">T</span>
                     </button>
                   </>
                 )}
@@ -1240,7 +1236,59 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
           ) : null}
 
           <div className="flex-1 overflow-y-auto px-6 py-8 md:px-10 md:py-10 lg:px-14 lg:py-12 lg:min-h-[72vh]">
-            {isEditing ? (
+            {isAudioProcessing ? (
+              <div className="flex items-center justify-center min-h-[320px]">
+                <div className="flex flex-col items-center gap-4 w-72">
+                  <Loader2 size={24} className="animate-spin text-accent" />
+                  <p className="text-xs font-bold uppercase tracking-[0.2em] text-text-secondary">Transcribing audio...</p>
+                  {transcriptionProgress ? (
+                    <>
+                      <div className="w-full bg-border rounded-full h-2 overflow-hidden">
+                        <div
+                          className="h-full bg-accent rounded-full transition-all duration-500 ease-out"
+                          style={{ width: `${Math.max(Math.round(transcriptionProgress.estimatedProgress * 100), 2)}%` }}
+                        />
+                      </div>
+                      <p className="text-[11px] text-text-muted">
+                        {transcriptionProgress.wordCount.toLocaleString()} words recognized{transcriptionProgress.estimatedProgress > 0 ? ` · ${Math.round(transcriptionProgress.estimatedProgress * 100)}%` : ''}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-[11px] text-text-muted">This may take a few minutes depending on file size.</p>
+                  )}
+                </div>
+              </div>
+            ) : isAudioWaiting ? (
+              <div className="flex items-center justify-center min-h-[320px]">
+                <div className="flex flex-col items-center gap-5 max-w-sm text-center">
+                  <p className="text-sm font-bold text-text-primary">Audio book ready</p>
+                  <p className="text-xs text-text-secondary leading-relaxed">
+                    This book hasn't been transcribed yet. You can play the audio now, or start transcription to enable word-synced reading.
+                  </p>
+                  <div className="flex items-center gap-3">
+                    <button
+                      onClick={async () => {
+                        try {
+                          const r = await fetch(`/api/books/${book.id}/transcribe`, { method: 'POST' });
+                          if (r.ok) { setIsTranscribing(true); setContentError(''); setRetryCount((c) => c + 1); }
+                        } catch { /* ignore */ }
+                      }}
+                      className="px-5 py-2.5 bg-accent text-white rounded-full text-xs font-bold hover:bg-opacity-90 transition-all"
+                    >
+                      Start Transcription
+                    </button>
+                    <button
+                      onClick={() => srtInputRef.current?.click()}
+                      disabled={isImportingSrt}
+                      className="px-5 py-2.5 border border-border text-text-secondary rounded-full text-xs font-bold hover:bg-bg transition-all disabled:opacity-50"
+                    >
+                      {isImportingSrt ? 'Importing...' : 'Import SRT'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : activePage ? (
+              <>{isEditing ? (
               <div className="max-w-4xl mx-auto space-y-5">
                 <textarea
                   value={editTexts[pageIndex] ?? activePage.text}
@@ -1260,17 +1308,17 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
                       setIsSaving(true);
                       try {
                         const newText = editTexts[pageIndex] ?? activePage.text;
-                        const updatedPages = content.pages.map((p, i) =>
-                          i === pageIndex ? { ...p, text: newText }
-                            : p,
-                        );
-                        const r = await fetch(`/api/books/${book.id}/pages`, {
+                        const r = await fetch(`/api/books/${book.id}/pages/${pageIndex}`, {
                           method: 'PUT',
                           headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ pages: updatedPages }),
+                          body: JSON.stringify({ text: newText }),
                         });
                         if (!r.ok) throw new Error('Failed to save');
-                        setContent({ ...content, pages: updatedPages });
+                        if (!content) return;
+                        const newPages = content.pages.map((p, i) =>
+                          i === pageIndex ? { ...p, text: newText } : p,
+                        );
+                        setContent({ ...content, pages: newPages });
                         setIsEditing(false);
                         setEditTexts({});
                       } catch { /* ignore save errors */ }
@@ -1297,7 +1345,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
                         acc.offset,
                         audioSync.currentTimeMs,
                         (ms: number) => audioSync.seek(ms),
-                        { highlightMap: vocabHighlightMap, regex: highlightRegex, sentenceMap: sentenceHighlightMap, sentenceRegex: sentenceHighlightRegex, onHover: handleVocabHover, onLeave: handleVocabLeave, onSentenceHover: handleSentenceHover, onSentenceLeave: handleSentenceLeave },
+                        { highlightMap: vocabHighlightMap, regex: highlightRegex, sentenceMap: sentenceHighlightMap, sentenceRegex: sentenceHighlightRegex, onWordClick: handleVocabClick, onSentenceClick: handleSentenceClick, noteSegments: paragraphNoteSegments?.get(index), onNoteClick: handleNoteClick },
                       );
                       acc.elements.push(
                         <p key={`${activePage.pageNumber}_${index}`} className="mb-8 last:mb-0">
@@ -1307,18 +1355,70 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
                       acc.offset += consumed;
                       return acc;
                     }, { elements: [] as React.ReactNode[], offset: 0 }).elements
-                  : renderedParagraphs.map((paragraph, index) => (
-                      <p key={`${activePage.pageNumber}_${index}`} className="mb-8 last:mb-0">
-                        {sentenceHighlightRegex || highlightRegex
-                          ? tokenizeParagraphCombined(paragraph, sentenceHighlightMap, sentenceHighlightRegex, vocabHighlightMap, highlightRegex, handleVocabHover, handleVocabLeave, handleSentenceHover, handleSentenceLeave)
-                          : paragraph}
-                      </p>
-                    ))}
+                  : renderedParagraphs.map((paragraph, index) => {
+                      const segments = paragraphNoteSegments?.get(index);
+                      if (!segments) {
+                        return (
+                          <p key={`${activePage.pageNumber}_${index}`} className="mb-8 last:mb-0">
+                            {sentenceHighlightRegex || highlightRegex
+                              ? tokenizeParagraphCombined(paragraph, sentenceHighlightMap, sentenceHighlightRegex, vocabHighlightMap, highlightRegex, handleVocabClick, handleSentenceClick)
+                              : paragraph}
+                          </p>
+                        );
+                      }
+                      const renderText = (t: string) =>
+                        (sentenceHighlightRegex || highlightRegex)
+                          ? tokenizeParagraphCombined(t, sentenceHighlightMap, sentenceHighlightRegex, vocabHighlightMap, highlightRegex, handleVocabClick, handleSentenceClick)
+                          : t;
+                      return (
+                        <p key={`${activePage.pageNumber}_${index}`} className="mb-8 last:mb-0">
+                          {segments.map((seg, segIdx) =>
+                            seg.notes.length > 0 ? (
+                              <span
+                                key={segIdx}
+                                className="reflection-inline cursor-pointer"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleNoteClick(e.currentTarget as HTMLElement);
+                                }}
+                              >
+                                {renderText(seg.text)}
+                              </span>
+                            ) : (
+                              <span key={segIdx}>{renderText(seg.text)}</span>
+                            )
+                          )}
+                        </p>
+                      );
+                    })}
               </article>
-            )}
+            )}</>) : null}
           </div>
         </div>
       </div>
+
+      {/* Reflection tooltip */}
+      <AnimatePresence>
+        {noteClick && (
+          <motion.div
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 4 }}
+            className="fixed z-[199] w-[min(22rem,calc(100vw-1.5rem))] bg-surface rounded-2xl shadow-2xl border border-accent/20 p-4 space-y-3 max-h-[60vh] overflow-y-auto"
+            style={{
+              top: `${noteClick.top}px`,
+              left: noteClick.left !== undefined ? `${noteClick.left}px` : undefined,
+              right: noteClick.left === undefined ? '1.5rem' : undefined
+            }}
+          >
+            {noteClick.notes.map((note, i) => (
+              <div key={note.id} className={i > 0 ? 'pt-3 border-t border-border/60' : ''}>
+                <p className="text-xs text-text-primary leading-relaxed">{note.reflection}</p>
+              </div>
+            ))}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <ReaderFloatingControls items={floatingControls} anchorRef={readerShellRef} />
 
@@ -1366,12 +1466,33 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
       </AnimatePresence>
 
       <AnimatePresence>
+        {(sentenceSelection || vocabClick || sentenceClick || noteClick) && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[150]"
+            onMouseDown={() => {
+              window.getSelection()?.removeAllRanges();
+              setSelectionAction(null);
+              setSentenceSelection(null);
+              setVocabClick(null);
+              setSentenceClick(null);
+              setNoteClick(null);
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
         {sentenceSelection && selectionAction === 'translate' && (
           <TranslationPanel
             text={sentenceSelection.text}
             pageNumber={sentenceSelection.pageNumber}
             language={book.language}
             bookId={book.id}
+            panelTop={sentenceSelection.panelTop}
+            panelLeft={sentenceSelection.panelLeft}
             onSaveTranslation={onSaveTranslation}
             onClose={() => {
               setSelectionAction(null);
@@ -1387,6 +1508,8 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
             text={sentenceSelection.text}
             pageNumber={sentenceSelection.pageNumber}
             bookId={book.id}
+            panelTop={sentenceSelection.panelTop}
+            panelLeft={sentenceSelection.panelLeft}
             onSave={(note) => {
               onSaveReflection(note);
             }}
@@ -1398,44 +1521,91 @@ export function DocumentReader({ book, savedVocab, savedTranslations, onSaveVoca
         )}
       </AnimatePresence>
 
-      {vocabHover && !selection && !sentenceSelection && !sentenceHover && (
+      {vocabClick && !selection && !sentenceSelection && (
         <SavedVocabLookupPanel
-          entry={vocabHover.entry}
+          entry={vocabClick.entry}
           language={book.language}
-          position={{ top: vocabHover.panelTop, left: vocabHover.panelLeft }}
-          onClose={() => setVocabHover(null)}
-          onMouseEnter={() => { if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current); }}
-          onMouseLeave={handleVocabLeave}
+          position={{ top: vocabClick.panelTop, left: vocabClick.panelLeft }}
+          onClose={() => setVocabClick(null)}
         />
       )}
 
-      {sentenceHover && !selection && !sentenceSelection && (
+      {sentenceClick && !selection && !sentenceSelection && (
         <div
-          className="fixed right-4 md:right-6 z-[199] w-[min(22rem,calc(100vw-1.5rem))]"
-          style={{ top: `${Math.min(Math.max(sentenceHover.top - 20, 80), (typeof window !== 'undefined' ? window.innerHeight : 600) - 280)}px` }}
-          onMouseEnter={() => { if (sentenceHoverTimerRef.current) clearTimeout(sentenceHoverTimerRef.current); }}
-          onMouseLeave={() => setSentenceHover(null)}
+          className="fixed z-[199] w-[min(22rem,calc(100vw-1.5rem))]"
+          style={{
+            top: `${sentenceClick.top}px`,
+            left: sentenceClick.left !== undefined ? `${sentenceClick.left}px` : undefined,
+            right: sentenceClick.left === undefined ? '1.5rem' : undefined
+          }}
         >
           <div className="bg-surface rounded-2xl shadow-2xl border border-yellow-300/60 overflow-hidden">
-            <div className="flex items-center justify-between gap-3 px-5 py-3 border-b border-bg bg-bg/60">
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted">Translation · Page {sentenceHover.entry.pageNumber}</p>
-              <button
-                onClick={() => {
-                  onDeleteTranslation(sentenceHover.entry.id);
-                  setSentenceHover(null);
-                }}
-                className="text-text-muted hover:text-red-500 transition-colors flex-shrink-0"
-                title="Remove highlight"
-              >
-                <X size={14} />
-              </button>
+            <div className="px-5 py-3 border-b border-bg bg-bg/60">
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted">Translation · Page {sentenceClick.entry.pageNumber}</p>
             </div>
             <div className="px-5 py-4">
-              <p className="text-sm text-text-primary leading-relaxed">{sentenceHover.entry.translation}</p>
+              <p className="text-sm text-text-primary leading-relaxed">{sentenceClick.entry.translation}</p>
             </div>
           </div>
         </div>
       )}
+      <AnimatePresence>
+        {showRetranscribeConfirm && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[200] flex items-center justify-center bg-black/40 backdrop-blur-sm"
+            onMouseDown={(e) => { if (e.target === e.currentTarget) setShowRetranscribeConfirm(false); }}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 8 }}
+              className="bg-surface rounded-2xl shadow-2xl border border-border w-[min(24rem,calc(100vw-2rem))] p-6 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-text-primary">Re-transcribe Audio</p>
+                  <p className="text-xs text-text-secondary mt-1 leading-relaxed">
+                    This will discard the current transcription and re-run speech recognition. This may take a few minutes.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setShowRetranscribeConfirm(false)}
+                  className="w-7 h-7 rounded-full border border-border flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-bg transition-colors flex-shrink-0"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="flex items-center gap-3 justify-end">
+                <button
+                  onClick={() => setShowRetranscribeConfirm(false)}
+                  className="px-4 py-2 rounded-full border border-border text-xs font-bold text-text-secondary hover:bg-bg transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={async () => {
+                    setShowRetranscribeConfirm(false);
+                    try {
+                      const r = await fetch(`/api/books/${book.id}/transcribe`, { method: 'POST' });
+                      if (r.ok) {
+                        setIsTranscribing(true);
+                        setContentError('');
+                        setRetryCount((c) => c + 1);
+                      }
+                    } catch { /* ignore */ }
+                  }}
+                  className="px-4 py-2 rounded-full bg-accent text-white text-xs font-bold hover:bg-opacity-90 transition-colors"
+                >
+                  Transcribe
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       <input
         ref={srtInputRef}
         type="file"

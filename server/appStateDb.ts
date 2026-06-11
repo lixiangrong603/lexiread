@@ -70,6 +70,7 @@ export class AppStateDatabase {
         content_type TEXT,
         collection TEXT,
         source_file_name TEXT,
+        source_url TEXT,
         import_status TEXT,
         import_error TEXT,
         created_at TEXT NOT NULL,
@@ -160,10 +161,11 @@ export class AppStateDatabase {
     try { this.database.exec('ALTER TABLE vocab_entries ADD COLUMN original_word TEXT'); } catch { /* already exists */ }
     try { this.database.exec('ALTER TABLE vocab_entries ADD COLUMN details TEXT'); } catch { /* already exists */ }
     try { this.database.exec('ALTER TABLE books ADD COLUMN collection TEXT'); } catch { /* already exists */ }
+    try { this.database.exec('ALTER TABLE books ADD COLUMN source_url TEXT'); } catch { /* already exists */ }
 
     this.selectBooksStatement = this.database.prepare(`
       SELECT id, title, author, language, total_pages, current_page, status, cover_color,
-             source_type, content_type, collection, source_file_name, import_status, import_error, created_at, updated_at
+             source_type, content_type, collection, source_file_name, source_url, import_status, import_error, created_at, updated_at
       FROM books ORDER BY updated_at DESC, created_at DESC
     `);
 
@@ -175,15 +177,16 @@ export class AppStateDatabase {
 
     this.upsertBookStatement = this.database.prepare(`
       INSERT INTO books (id, title, author, language, total_pages, current_page, status, cover_color,
-        source_type, content_type, collection, source_file_name, import_status, import_error, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        source_type, content_type, collection, source_file_name, source_url, import_status, import_error, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title, author = excluded.author, language = excluded.language,
         total_pages = excluded.total_pages, current_page = excluded.current_page, status = excluded.status,
         cover_color = excluded.cover_color, source_type = excluded.source_type, content_type = excluded.content_type,
         collection = excluded.collection,
-        source_file_name = excluded.source_file_name, import_status = excluded.import_status,
-        import_error = excluded.import_error, created_at = excluded.created_at, updated_at = excluded.updated_at
+        source_file_name = excluded.source_file_name, source_url = excluded.source_url,
+        import_status = excluded.import_status, import_error = excluded.import_error,
+        created_at = excluded.created_at, updated_at = excluded.updated_at
     `);
 
     this.deleteBookStatement = this.database.prepare('DELETE FROM books WHERE id = ?');
@@ -542,8 +545,24 @@ export class AppStateDatabase {
   replacePersistedAppState(nextState: PersistedAppState): PersistedAppState {
     this.database.exec('BEGIN');
     try {
-      this.deleteAllVocabStatement.run();
-      this.deleteAllBooksStatement.run();
+      const existingBookRows = this.database.prepare('SELECT id FROM books').all() as { id: string }[];
+      const existingVocabRows = this.database.prepare('SELECT id FROM vocab_entries').all() as { id: string }[];
+
+      const nextBookIds = new Set(nextState.books.map((book) => book.id));
+      const nextVocabIds = new Set(nextState.vocab.map((entry) => entry.id));
+
+      for (const { id } of existingVocabRows) {
+        if (!nextVocabIds.has(id)) {
+          this.deleteVocabGraph(id);
+        }
+      }
+
+      for (const { id } of existingBookRows) {
+        if (!nextBookIds.has(id)) {
+          this.deleteBookGraph(id);
+        }
+      }
+
       for (const book of nextState.books) this.upsertBook(book);
       for (const entry of nextState.vocab) this.upsertVocabEntry(entry);
       this.database.exec('COMMIT');
@@ -617,17 +636,7 @@ export class AppStateDatabase {
   deletePersistedBook(bookId: string): void {
     this.database.exec('BEGIN');
     try {
-      // Get vocab IDs for this book to clean up review data
-      const vocabRows = this.database.prepare('SELECT id FROM vocab_entries WHERE book_id = ?').all(bookId) as { id: string }[];
-      for (const row of vocabRows) {
-        this.deleteReviewLogStatement.run(row.id);
-        this.deleteScheduleStatement.run(row.id);
-      }
-      this.deleteVocabByBookStatement.run(bookId);
-      this.deleteTranslationsByBookStatement.run(bookId);
-      this.deleteNotesByBookStatement.run(bookId);
-      this.deleteConversationByBookStatement.run(bookId);
-      this.deleteBookStatement.run(bookId);
+      this.deleteBookGraph(bookId);
       this.database.exec('COMMIT');
     } catch (error) {
       this.database.exec('ROLLBACK');
@@ -642,6 +651,25 @@ export class AppStateDatabase {
   private upsertVocabEntry(entry: VocabEntry): void {
     this.upsertVocabStatement.run(...serializeVocab(entry));
     this.ensureVocabInSchedule(entry.id);
+  }
+
+  private deleteBookGraph(bookId: string): void {
+    const vocabRows = this.database.prepare('SELECT id FROM vocab_entries WHERE book_id = ?').all(bookId) as { id: string }[];
+    for (const row of vocabRows) {
+      this.deleteReviewLogStatement.run(row.id);
+      this.deleteScheduleStatement.run(row.id);
+    }
+    this.deleteVocabByBookStatement.run(bookId);
+    this.deleteTranslationsByBookStatement.run(bookId);
+    this.deleteNotesByBookStatement.run(bookId);
+    this.deleteConversationByBookStatement.run(bookId);
+    this.deleteBookStatement.run(bookId);
+  }
+
+  private deleteVocabGraph(vocabId: string): void {
+    this.deleteReviewLogStatement.run(vocabId);
+    this.deleteScheduleStatement.run(vocabId);
+    this.deleteVocabStatement.run(vocabId);
   }
 }
 
@@ -659,6 +687,7 @@ function mapBookRow(row: Record<string, unknown>): Book {
     contentType: row.content_type === 'PDF' || row.content_type === 'EPUB' || row.content_type === 'AUDIO' || row.content_type === 'VIDEO' ? row.content_type as Book['contentType'] : undefined,
     collection: row.collection ? String(row.collection) : undefined,
     sourceFileName: row.source_file_name ? String(row.source_file_name) : undefined,
+    sourceUrl: row.source_url ? String(row.source_url) : undefined,
     importStatus: row.import_status === 'ready' || row.import_status === 'failed' || row.import_status === 'processing' ? row.import_status as Book['importStatus'] : undefined,
     importError: row.import_error ? String(row.import_error) : undefined,
     createdAt: String(row.created_at),
@@ -735,7 +764,8 @@ function serializeBook(book: Book) {
     book.id, book.title, book.author, book.language, book.totalPages, book.currentPage,
     book.status, book.coverColor, book.sourceType ?? null, book.contentType ?? null,
     book.collection ?? null,
-    book.sourceFileName ?? null, book.importStatus ?? null, book.importError ?? null,
+    book.sourceFileName ?? null, book.sourceUrl ?? null,
+    book.importStatus ?? null, book.importError ?? null,
     book.createdAt, book.updatedAt,
   ] as const;
 }
