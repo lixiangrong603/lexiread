@@ -90,6 +90,27 @@ function summarizeEntry(entryText: string) {
   return summary || candidateLines.slice(0, 4).join(' ');
 }
 
+function generateLigatureSearchKeys(word: string): string[] {
+  if (!word) return [];
+  const result: string[] = [];
+
+  if (/oe/i.test(word)) {
+    // Unicode œ ligature
+    result.push(word.replace(/oe/gi, (m) => (m === 'oe' ? 'œ' : 'Œ')));
+    // Robert-style: \x02 replaces the 'o' before 'e' (e.g. "coeur" → "c\x02eur")
+    result.push(word.replace(/o(?=e)/gi, '\x02'));
+  }
+  if (/ae/i.test(word)) {
+    result.push(word.replace(/ae/gi, (m) => (m === 'ae' ? 'æ' : 'Æ')));
+  }
+
+  // Reverse: ligature → separated letters
+  if (/[œŒ]/.test(word)) result.push(word.replace(/œ/g, 'oe').replace(/Œ/g, 'OE'));
+  if (/\x02/.test(word)) result.push(word.replace(/\x02e/gi, (m) => (m === '\x02e' ? 'oe' : 'OE')));
+
+  return result;
+}
+
 function isDictionaryMatch(input: unknown): input is DictionaryMatch {
   if (!input || typeof input !== 'object') return false;
   const candidate = input as Partial<DictionaryMatch>;
@@ -279,14 +300,24 @@ export class DictionaryService {
     mdict: any
   ): Promise<DictionaryLookupHit | null> {
     try {
-      const [listOriginal, listNormalized] = await Promise.all([
+      const ligatureKeys = new Set([
+        ...generateLigatureSearchKeys(word),
+        ...generateLigatureSearchKeys(normalizedWord),
+      ].filter((k) => k !== word && k !== normalizedWord));
+
+      const [listOriginal, listNormalized, ...ligatureLists] = await Promise.all([
         word !== normalizedWord ? mdict.getWordList(word) : Promise.resolve([]),
         mdict.getWordList(normalizedWord),
+        ...[...ligatureKeys].map((k) => mdict.getWordList(k)),
       ]);
 
       const seenOffsets = new Set<number>();
       const mergedList: unknown[] = [];
-      for (const item of [...(listOriginal || []), ...(listNormalized || [])]) {
+      for (const item of [
+        ...(listOriginal || []),
+        ...(listNormalized || []),
+        ...ligatureLists.flatMap((l) => l || []),
+      ]) {
         if (isDictionaryMatch(item)) {
           if (!seenOffsets.has(item.offset)) {
             seenOffsets.add(item.offset);
@@ -297,7 +328,17 @@ export class DictionaryService {
         }
       }
 
-      const matched = findBestDictionaryMatch(mergedList, word, normalizedWord);
+      let matched = findBestDictionaryMatch(mergedList, word, normalizedWord);
+
+      // Fallback: the prefix search may land in a key block that doesn't contain
+      // the desired headword (e.g. Robert encodes "cœur" as c\x02eur which sorts
+      // into a different Unicode block than "coeur").  Load neighbouring blocks
+      // and scan them directly.
+      if (!matched) {
+        const neighborCandidates = await this.loadNeighborBlockCandidates(mdict, normalizedWord, seenOffsets);
+        matched = findBestDictionaryMatch(neighborCandidates, word, normalizedWord);
+      }
+
       if (!matched) return null;
 
       const resolvedEntry = await this.resolveDefinitionEntry(mdict, matched.candidate, word, normalizedWord);
@@ -318,6 +359,38 @@ export class DictionaryService {
       };
     } catch {
       return null;
+    }
+  }
+
+  /** Load the key-index block that contains `adaptedPhrase` plus its immediate
+   *  neighbours, returning every valid DictionaryMatch across all three blocks. */
+  private async loadNeighborBlockCandidates(
+    mdict: any,
+    normalizedWord: string,
+    seenOffsets: Set<number>,
+  ): Promise<DictionaryMatch[]> {
+    try {
+      const phrase = mdict.adaptKey(normalizedWord);
+      const primary = mdict.reduce(mdict.KEY_INDEX, phrase);
+      const indices = new Set([primary.index]);
+      if (primary.index > 0) indices.add(primary.index - 1);
+      if (primary.index + 1 < mdict.KEY_INDEX.length) indices.add(primary.index + 1);
+
+      const results: DictionaryMatch[] = [];
+      for (const idx of indices) {
+        const block = mdict.KEY_INDEX[idx];
+        if (!block) continue;
+        const list = await mdict.loadKeys(block);
+        for (const item of list) {
+          if (isDictionaryMatch(item) && !seenOffsets.has(item.offset)) {
+            seenOffsets.add(item.offset);
+            results.push(item);
+          }
+        }
+      }
+      return results;
+    } catch {
+      return [];
     }
   }
 

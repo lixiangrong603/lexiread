@@ -5,6 +5,12 @@
 /** Remove accents, normalize apostrophes, strip punctuation, lowercase. */
 export function normalizeFrench(input: string): string {
   return input
+    .replace(/\x02e/g, 'oe')
+    .replace(/\x02E/g, 'OE')
+    .replace(/œ/g, 'oe')
+    .replace(/Œ/g, 'OE')
+    .replace(/æ/g, 'ae')
+    .replace(/Æ/g, 'AE')
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .replace(/['’`´]/g, "'")
