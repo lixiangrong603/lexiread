@@ -12,10 +12,10 @@ import { parseImportedDocument, buildPagesFromTranscription } from '../server/do
 import { pickCoverColor } from '../src/types';
 import type { Book, ReaderBookmark, VocabEntry, ReviewResult, ParsedBookContent, ReadingNote, AiConversation } from '../src/types';
 import { getMediaType, MIME_TYPES, AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, extractAudioFromVideo, convertToWav, checkFfmpegAvailable } from '../server/mediaProcessor';
-import { transcribeAudioFile } from '../server/transcriptionService';
+import { transcribeAudioFile, checkFasterWhisperAvailable, checkWhisperAvailable } from '../server/transcriptionService';
 import type { TranscriptionProgress } from '../server/transcriptionService';
 import { srtToTranscriptionWords } from '../server/srtParser';
-import { checkYtDlpAvailable, downloadYouTubeContent, getVideoInfo, isValidYouTubeUrl } from '../server/youtubeImporter';
+import { checkYtDlpAvailable, downloadYouTubeContent, getVideoInfo, isValidMediaUrl } from '../server/youtubeImporter';
 import type { YouTubeDownloadProgress } from '../server/youtubeImporter';
 import { vttToTranscriptionWords } from '../server/vttParser';
 
@@ -31,6 +31,7 @@ const srtUpload = multer({
 
 const transcriptionProgressMap = new Map<string, TranscriptionProgress>();
 const transcriptionDoneFlags = new Set<string>();
+const activeTranscriptions = new Set<string>();
 
 const youtubeImportProgressMap = new Map<string, YouTubeDownloadProgress>();
 const youtubeImportDoneFlags = new Set<string>();
@@ -44,8 +45,11 @@ function getContentType(fileName: string): AllowedContentType | null {
   return getMediaType(fileName);
 }
 
-function getLanguage(input: unknown): 'EN' | 'FR' {
-  return input === 'FR' ? 'FR' : 'EN';
+function getLanguage(input: unknown): 'EN' | 'FR' | 'ZH' | 'auto' {
+  if (input === 'FR') return 'FR';
+  if (input === 'ZH') return 'ZH';
+  if (input === 'auto') return 'auto';
+  return 'EN';
 }
 
 function getErrorMessage(error: unknown, fallback = 'An error occurred.'): string {
@@ -125,7 +129,7 @@ function createImportedBook(parsed: {
   id: string;
   title: string;
   author: string;
-  language: 'EN' | 'FR';
+  language: 'EN' | 'FR' | 'ZH' | 'auto';
   contentType: AllowedContentType;
   sourceFileName: string;
   pages: Array<unknown>;
@@ -205,7 +209,7 @@ async function callDeepSeek(apiKey: string, messages: Array<{ role: string; cont
   return content;
 }
 
-async function performAiLookup(word: string, language: 'EN' | 'FR', getApiKey: () => string | null) {
+async function performAiLookup(word: string, language: 'EN' | 'FR' | 'ZH' | 'auto', getApiKey: () => string | null) {
   const apiKey = getApiKey();
   if (!apiKey) {
     throw new Error('AI lookup unavailable: DeepSeek API key is not configured. Please add it in Settings.');
@@ -222,7 +226,7 @@ async function performAiLookup(word: string, language: 'EN' | 'FR', getApiKey: (
   return { ...parsed, source: 'ai' as const };
 }
 
-async function performTranslate(text: string, language: 'EN' | 'FR', getApiKey: () => string | null) {
+async function performTranslate(text: string, language: 'EN' | 'FR' | 'ZH' | 'auto', getApiKey: () => string | null) {
   const apiKey = getApiKey();
   if (!apiKey) {
     throw new Error('Translation unavailable: DeepSeek API key is not configured. Please add it in Settings.');
@@ -243,9 +247,10 @@ interface TranscriptionTask {
   bookId: string;
   contentType: 'AUDIO' | 'VIDEO';
   extension: string;
-  language: 'EN' | 'FR';
+  language: 'EN' | 'FR' | 'ZH' | 'auto';
   title: string;
   author: string;
+  backend?: 'auto' | 'local' | 'azure';
 }
 
 export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.RequestHandler) {
@@ -277,17 +282,39 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
 
   async function runBackgroundTranscription(task: TranscriptionTask) {
     const { bookId, contentType, extension, language, title, author } = task;
+
+    if (activeTranscriptions.has(bookId)) {
+      console.log(`[Transcription] Already transcribing ${bookId}, skipping duplicate`);
+      return;
+    }
+    activeTranscriptions.add(bookId);
+
     let transcriptionWavPath: string | null = null;
 
     try {
       const credentials = getAzureSpeechCredentials();
-      if (!credentials.key || !credentials.region) {
+      const backend = task.backend ?? 'auto';
+      const fwOk = backend !== 'azure' ? await checkFasterWhisperAvailable() : false;
+      const whisperOk = backend !== 'azure' ? await checkWhisperAvailable() : false;
+      const azureOk = !!(credentials.key && credentials.region);
+      if (!fwOk && !whisperOk && !azureOk) {
         const failedBook = createImportedBook({
           id: bookId, title, author, language, contentType,
           sourceFileName: title + extension,
           pages: [],
           importStatus: 'failed',
-          importError: 'Azure Speech credentials not configured. Please add them in Settings.',
+          importError: 'No transcription backend available. Install faster-whisper (pip install faster-whisper) or configure Azure Speech credentials in Settings.',
+        });
+        db.persistImportedBook(failedBook);
+        return;
+      }
+      if (backend === 'azure' && !azureOk) {
+        const failedBook = createImportedBook({
+          id: bookId, title, author, language, contentType,
+          sourceFileName: title + extension,
+          pages: [],
+          importStatus: 'failed',
+          importError: 'Azure Speech credentials are not configured. Please add them in Settings.',
         });
         db.persistImportedBook(failedBook);
         return;
@@ -322,6 +349,10 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
       transcriptionWavPath = storage.getMultimediaPath(bookId, '.transcription.wav');
       await convertToWav(audioPath, transcriptionWavPath);
 
+      // Reset progress before starting
+      transcriptionDoneFlags.delete(bookId);
+      transcriptionProgressMap.delete(bookId);
+
       const transcription = await transcribeAudioFile(
         transcriptionWavPath,
         language,
@@ -330,12 +361,13 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
         (progress) => {
           transcriptionProgressMap.set(bookId, progress);
         },
+        backend,
       );
       if (transcription.words.length === 0 && !transcription.fullText.trim()) {
-        throw new Error('Azure Speech completed but did not return any recognized text. Check the selected language and audio clarity, then retry.');
+        throw new Error('Transcription produced no recognizable text. Try changing the language or re-import with Auto-detect.');
       }
 
-      const pages = buildPagesFromTranscription(transcription.words, 'Segment', transcription.fullText);
+      const pages = buildPagesFromTranscription(transcription.words, 'Segment', transcription.fullText, transcription.segments);
 
       const parsedContent = await storage.readParsedContent(bookId) as ParsedBookContent & { audioUrl?: string; durationMs?: number };
       parsedContent.pages = pages as ParsedBookContent['pages'];
@@ -365,13 +397,14 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
         await rm(transcriptionWavPath, { force: true }).catch(() => {});
       }
       transcriptionDoneFlags.add(bookId);
+      activeTranscriptions.delete(bookId);
     }
   }
 
   async function runBackgroundYouTubeImport(task: {
     bookId: string;
     url: string;
-    language: 'EN' | 'FR';
+    language: 'EN' | 'FR' | 'ZH' | 'auto';
     userTitle: string;
     author: string;
     collection?: string;
@@ -575,15 +608,21 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
         };
         await storage.persistParsedContent(emptyParsedContent);
 
-        const writeOps: Promise<unknown>[] = [
-          storage.persistOriginalFile(bookId, extension, uploadedFile.buffer),
-        ];
         if (contentType === 'AUDIO') {
-          writeOps.push(storage.persistMultimediaFile(bookId, extension, uploadedFile.buffer));
+          await storage.persistMultimediaFile(bookId, extension, uploadedFile.buffer);
+        } else {
+          await storage.persistOriginalFile(bookId, extension, uploadedFile.buffer);
         }
-        await Promise.all(writeOps);
 
-        return res.json({ book });
+        // Mark as ready so user can choose: transcribe or upload SRT
+        const readyBook = createImportedBook({
+          id: bookId, title, author, language, contentType,
+          sourceFileName: uploadedFile.originalname, pages: [],
+        });
+        if (collection) readyBook.collection = collection;
+        db.persistImportedBook(readyBook);
+
+        return res.json({ book: readyBook });
       }
 
       // PDF / EPUB
@@ -668,17 +707,17 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
       };
 
       if (!url || !url.trim()) {
-        return res.status(400).json({ error: 'A YouTube URL is required.' });
+        return res.status(400).json({ error: 'A media URL is required.' });
       }
 
-      if (!isValidYouTubeUrl(url.trim())) {
-        return res.status(400).json({ error: 'Please enter a valid YouTube URL (e.g., https://www.youtube.com/watch?v=...).' });
+      if (!isValidMediaUrl(url.trim())) {
+        return res.status(400).json({ error: 'Please enter a valid media URL (e.g., YouTube, Bilibili, podcast link, etc.).' });
       }
 
       const ytDlpOk = await checkYtDlpAvailable();
       if (!ytDlpOk) {
         return res.status(400).json({
-          error: 'yt-dlp is not installed. Please download it from https://github.com/yt-dlp/yt-dlp/releases and place it in the yt-dlp/ directory.',
+          error: 'yt-dlp could not be initialized. Please check your internet connection and try again.',
         });
       }
 
@@ -798,12 +837,18 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
         return res.status(400).json({ error: 'This book is not an audio/video book.' });
       }
 
+      // Allow overriding language from request body
+      const requestLang = getLanguage(req.body.language);
+      const language = requestLang !== 'EN' || req.body.language === 'EN'
+        ? requestLang
+        : (content.language as 'EN' | 'FR' | 'ZH' | 'auto');
+
       // Reset to processing
       const book = createImportedBook({
         id: bookId,
         title: content.title,
         author: content.author,
-        language: content.language,
+        language,
         contentType: content.contentType as 'AUDIO' | 'VIDEO',
         sourceFileName: content.sourceFileName,
         pages: [],
@@ -817,14 +862,19 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
 
       const ext = path.extname(content.sourceFileName).toLowerCase();
 
+      const backend = (['auto', 'local', 'azure'] as const).includes(req.body.backend)
+        ? req.body.backend as 'auto' | 'local' | 'azure'
+        : 'auto';
+
       setImmediate(() => {
         runBackgroundTranscription({
           bookId,
           contentType: content.contentType as 'AUDIO' | 'VIDEO',
           extension: ext,
-          language: content.language,
+          language,
           title: content.title,
           author: content.author,
+          backend,
         }).catch((err) => {
           console.error('Retry transcription failed:', err);
         });
@@ -835,6 +885,14 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
       console.error('Retry transcribe failed:', error);
       return res.status(500).json({ error: getErrorMessage(error, 'Failed to start transcription.') });
     }
+  });
+
+  app.get('/api/books/:id/transcription-status', (req, res) => {
+    const bookId = req.params.id;
+    const active = activeTranscriptions.has(bookId);
+    const progress = transcriptionProgressMap.get(bookId);
+    const done = transcriptionDoneFlags.has(bookId);
+    return res.json({ active, progress: progress ?? null, done });
   });
 
   app.get('/api/books/:id/transcription-progress', (req, res) => {

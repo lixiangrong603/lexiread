@@ -17,6 +17,7 @@
   --color-text-muted: #A0A0A0;
   --color-en: #3B5BDB;
   --color-fr: #C92A2A;
+  --color-zh: #C41E3A;
   --color-reader-sidebar: #FCFAF6;
   --color-reader-canvas: #F4F1EA;
   --color-reader-panel: #FAF8F3;
@@ -37,6 +38,7 @@ html.dark {
   --color-text-muted: #6A6A6A;
   --color-en: #7B9CEB;
   --color-fr: #E07070;
+  --color-zh: #E06060;
   --color-reader-sidebar: #222222;
   --color-reader-canvas: #1A1A1A;
   --color-reader-panel: #282828;
@@ -600,6 +602,17 @@ html.dark {
     color: #fff;
   }
 
+  .sentence-timed {
+    transition: background-color 0.2s ease;
+    border-radius: 4px;
+    padding: 1px 0;
+  }
+
+  .sentence-active {
+    background-color: var(--color-accent-light);
+    border-radius: 4px;
+  }
+
   /* hide UI-only elements */
   .dict-html .scbadd,
   .dict-html .arrowbtn,
@@ -1014,6 +1027,10 @@ html.dark {
   html.dark .word-active.vocab-highlight {
     background-color: #68A832;
     color: #1E1E1E;
+  }
+
+  html.dark .sentence-active {
+    background-color: rgba(104, 168, 50, 0.2);
   }
 
   html.dark .sentence-highlight-jump {

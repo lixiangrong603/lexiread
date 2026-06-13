@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { Book } from '../types';
+import { languageBadgeClass, type Book } from '../types';
 import { motion } from 'motion/react';
 import { Plus } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -140,7 +140,7 @@ export default function Dashboard() {
                         </span>
                         <span className={clsx(
                           'rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.14em] text-white',
-                          book.language === 'EN' ? 'bg-en' : 'bg-fr'
+                          languageBadgeClass(book.language)
                         )}>
                           {book.language}
                         </span>

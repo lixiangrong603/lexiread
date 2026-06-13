@@ -3,17 +3,32 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type SupportedLanguage = 'EN' | 'FR' | 'ZH' | 'auto';
+
 export const COVER_COLORS = ['#D4A373', '#A3B18A', '#FAEDCD', '#CCD5AE', '#E9EDC9', '#FEFAE0'] as const;
 
 export function pickCoverColor(): string {
   return COVER_COLORS[Math.floor(Math.random() * COVER_COLORS.length)];
 }
 
+export function languageBadgeClass(language: SupportedLanguage): string {
+  if (language === 'EN') return 'bg-en';
+  if (language === 'FR') return 'bg-fr';
+  return 'bg-zh';
+}
+
+export function languageDisplayName(language: SupportedLanguage): string {
+  if (language === 'EN') return 'English';
+  if (language === 'FR') return 'French';
+  if (language === 'ZH') return 'Chinese';
+  return 'Auto';
+}
+
 export interface Book {
   id: string;
   title: string;
   author: string;
-  language: 'EN' | 'FR';
+  language: 'EN' | 'FR' | 'ZH' | 'auto';
   totalPages: number;
   currentPage: number;
   status: 'reading' | 'finished' | 'paused';
@@ -39,7 +54,7 @@ export interface JumpTarget {
 export interface VocabEntry {
   id: string;
   word: string;
-  language: 'EN' | 'FR';
+  language: 'EN' | 'FR' | 'ZH' | 'auto';
   definition: string;
   details?: string;
   example: string;
@@ -61,6 +76,12 @@ export interface WordTimestamp {
   endMs: number;
 }
 
+export interface PageSegment {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
 export interface ReaderPage {
   pageNumber: number;
   label: string;
@@ -68,6 +89,7 @@ export interface ReaderPage {
   startOffset: number;
   endOffset: number;
   words?: WordTimestamp[];
+  segments?: PageSegment[];
 }
 
 export interface ReaderTocEntry {
@@ -90,7 +112,7 @@ export interface ParsedBookContent {
   id: string;
   title: string;
   author: string;
-  language: 'EN' | 'FR';
+  language: 'EN' | 'FR' | 'ZH' | 'auto';
   contentType: 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO';
   sourceFileName: string;
   pages: ReaderPage[];
@@ -116,7 +138,7 @@ export interface LookupResult {
 export interface DictionaryMeta {
   id: string;
   name: string;
-  language: 'EN' | 'FR';
+  language: 'EN' | 'FR' | 'ZH' | 'auto';
 }
 
 export const BUILTIN_DICTIONARIES: DictionaryMeta[] = [

@@ -56,6 +56,9 @@ export class AppStateDatabase {
 
     this.database.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA wal_autocheckpoint = 1000;
+      PRAGMA foreign_keys = ON;
 
       CREATE TABLE IF NOT EXISTS books (
         id TEXT PRIMARY KEY,
@@ -543,7 +546,7 @@ export class AppStateDatabase {
   }
 
   replacePersistedAppState(nextState: PersistedAppState): PersistedAppState {
-    this.database.exec('BEGIN');
+    this.database.exec('BEGIN IMMEDIATE');
     try {
       const existingBookRows = this.database.prepare('SELECT id FROM books').all() as { id: string }[];
       const existingVocabRows = this.database.prepare('SELECT id FROM vocab_entries').all() as { id: string }[];
@@ -567,14 +570,14 @@ export class AppStateDatabase {
       for (const entry of nextState.vocab) this.upsertVocabEntry(entry);
       this.database.exec('COMMIT');
     } catch (error) {
-      this.database.exec('ROLLBACK');
+      try { this.database.exec('ROLLBACK'); } catch { /* already rolled back */ }
       throw error;
     }
     return this.readPersistedAppState();
   }
 
   mergePersistedAppState(nextState: PersistedAppState): PersistedAppState {
-    this.database.exec('BEGIN');
+    this.database.exec('BEGIN IMMEDIATE');
     try {
       for (const book of nextState.books) {
         const currentRow = this.selectBookByIdStatement.get(book.id) as Record<string, unknown> | undefined;
@@ -592,7 +595,7 @@ export class AppStateDatabase {
       }
       this.database.exec('COMMIT');
     } catch (error) {
-      this.database.exec('ROLLBACK');
+      try { this.database.exec('ROLLBACK'); } catch { /* already rolled back */ }
       throw error;
     }
     return this.readPersistedAppState();
@@ -678,7 +681,7 @@ function mapBookRow(row: Record<string, unknown>): Book {
     id: String(row.id),
     title: String(row.title),
     author: String(row.author),
-    language: row.language === 'FR' ? 'FR' : 'EN',
+    language: row.language === 'FR' || row.language === 'ZH' || row.language === 'auto' ? row.language : 'EN',
     totalPages: Number(row.total_pages),
     currentPage: Number(row.current_page),
     status: row.status === 'finished' || row.status === 'paused' ? row.status : 'reading',
@@ -699,7 +702,7 @@ function mapVocabRow(row: Record<string, unknown>): VocabEntry {
   return {
     id: String(row.id),
     word: String(row.word),
-    language: row.language === 'FR' ? 'FR' : 'EN',
+    language: row.language === 'FR' || row.language === 'ZH' || row.language === 'auto' ? row.language : 'EN',
     definition: String(row.definition),
     details: row.details ? String(row.details) : undefined,
     example: String(row.example),
@@ -788,34 +791,42 @@ function isIncomingNewer(existingTimestamp: string | undefined, incomingTimestam
   return getComparableTimestamp(incomingTimestamp) >= getComparableTimestamp(existingTimestamp);
 }
 
-// Backward-compatible default instance
-const DEFAULT_STORAGE_ROOT = path.join(process.cwd(), 'storage');
-const DEFAULT_DATABASE_PATH = path.join(DEFAULT_STORAGE_ROOT, 'lexiread.sqlite');
-const defaultDb = new AppStateDatabase(DEFAULT_DATABASE_PATH);
+// Backward-compatible default instance (lazy to avoid mkdir at import time)
+let _defaultDb: AppStateDatabase | null = null;
+function getDefaultDb(): AppStateDatabase {
+  if (!_defaultDb) {
+    const root = path.join(process.cwd(), 'storage');
+    _defaultDb = new AppStateDatabase(path.join(root, 'lexiread.sqlite'));
+  }
+  return _defaultDb;
+}
 
-export const readPersistedAppState = () => defaultDb.readPersistedAppState();
-export const replacePersistedAppState = (nextState: PersistedAppState) => defaultDb.replacePersistedAppState(nextState);
-export const mergePersistedAppState = (nextState: PersistedAppState) => defaultDb.mergePersistedAppState(nextState);
-export const persistImportedBook = (book: Book) => defaultDb.persistImportedBook(book);
-export const getBookById = (bookId: string) => defaultDb.getBookById(bookId);
-export const getSetting = (key: string) => defaultDb.getSetting(key);
-export const setSetting = (key: string, value: string) => defaultDb.setSetting(key, value);
-export const getTranslationsForBook = (bookId?: string) => defaultDb.getTranslationsForBook(bookId);
-export const upsertTranslation = (entry: TranslatedSentence) => defaultDb.upsertTranslation(entry);
-export const deleteTranslation = (id: string) => defaultDb.deleteTranslation(id);
-export const deletePersistedBook = (bookId: string) => defaultDb.deletePersistedBook(bookId);
-export const getDatabasePath = () => DEFAULT_DATABASE_PATH;
+export const readPersistedAppState = () => getDefaultDb().readPersistedAppState();
+export const replacePersistedAppState = (nextState: PersistedAppState) => getDefaultDb().replacePersistedAppState(nextState);
+export const mergePersistedAppState = (nextState: PersistedAppState) => getDefaultDb().mergePersistedAppState(nextState);
+export const persistImportedBook = (book: Book) => getDefaultDb().persistImportedBook(book);
+export const getBookById = (bookId: string) => getDefaultDb().getBookById(bookId);
+export const getSetting = (key: string) => getDefaultDb().getSetting(key);
+export const setSetting = (key: string, value: string) => getDefaultDb().setSetting(key, value);
+export const getTranslationsForBook = (bookId?: string) => getDefaultDb().getTranslationsForBook(bookId);
+export const upsertTranslation = (entry: TranslatedSentence) => getDefaultDb().upsertTranslation(entry);
+export const deleteTranslation = (id: string) => getDefaultDb().deleteTranslation(id);
+export const deletePersistedBook = (bookId: string) => getDefaultDb().deletePersistedBook(bookId);
+export const getDatabasePath = () => {
+  const root = path.join(process.cwd(), 'storage');
+  return path.join(root, 'lexiread.sqlite');
+};
 
 // Review exports
-export const ensureVocabInSchedule = (vocabId: string) => defaultDb.ensureVocabInSchedule(vocabId);
-export const getDueVocab = (limit: number) => defaultDb.getDueVocab(limit);
-export const submitReview = (results: ReviewResult[]) => defaultDb.submitReview(results);
-export const getReviewStats = () => defaultDb.getReviewStats();
-export const toggleVocabPause = (vocabId: string) => defaultDb.toggleVocabPause(vocabId);
-export const deleteReviewDataForVocab = (vocabId: string) => defaultDb.deleteReviewDataForVocab(vocabId);
-export const deleteVocabEntry = (vocabId: string) => defaultDb.deleteVocabEntry(vocabId);
-export const getNotesForBook = (bookId: string) => defaultDb.getNotesForBook(bookId);
-export const upsertNote = (note: ReadingNote) => defaultDb.upsertNote(note);
-export const deleteNote = (noteId: string) => defaultDb.deleteNote(noteId);
-export const getConversationForBook = (bookId: string) => defaultDb.getConversationForBook(bookId);
-export const upsertConversation = (conversation: AiConversation) => defaultDb.upsertConversation(conversation);
+export const ensureVocabInSchedule = (vocabId: string) => getDefaultDb().ensureVocabInSchedule(vocabId);
+export const getDueVocab = (limit: number) => getDefaultDb().getDueVocab(limit);
+export const submitReview = (results: ReviewResult[]) => getDefaultDb().submitReview(results);
+export const getReviewStats = () => getDefaultDb().getReviewStats();
+export const toggleVocabPause = (vocabId: string) => getDefaultDb().toggleVocabPause(vocabId);
+export const deleteReviewDataForVocab = (vocabId: string) => getDefaultDb().deleteReviewDataForVocab(vocabId);
+export const deleteVocabEntry = (vocabId: string) => getDefaultDb().deleteVocabEntry(vocabId);
+export const getNotesForBook = (bookId: string) => getDefaultDb().getNotesForBook(bookId);
+export const upsertNote = (note: ReadingNote) => getDefaultDb().upsertNote(note);
+export const deleteNote = (noteId: string) => getDefaultDb().deleteNote(noteId);
+export const getConversationForBook = (bookId: string) => getDefaultDb().getConversationForBook(bookId);
+export const upsertConversation = (conversation: AiConversation) => getDefaultDb().upsertConversation(conversation);

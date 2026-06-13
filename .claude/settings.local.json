@@ -11,7 +11,34 @@
       "Skill(code-review:code-review)",
       "Skill(code-review:code-review:*)",
       "Bash(dir \"c:\\\\Users\\\\lenovo\\\\Desktop\\\\lexiread\" /b)",
-      "Bash(dir \"c:\\\\Users\\\\lenovo\\\\Desktop\\\\lexiread\\\\src\" /b)"
+      "Bash(dir \"c:\\\\Users\\\\lenovo\\\\Desktop\\\\lexiread\\\\src\" /b)",
+      "Bash(cp /tmp/settings-local-backup.json .claude/settings.local.json)",
+      "Bash(git branch *)",
+      "PowerShell(npm install ffmpeg-static 2>&1)",
+      "PowerShell(npm uninstall ffmpeg-static 2>&1)",
+      "PowerShell(npm install ffmpeg-static --save 2>&1)",
+      "PowerShell(npx tsc --noEmit 2>&1)",
+      "Bash(ls \"C:\\\\Users\\\\lenovo\\\\Desktop\\\\lexiread\\\\\" | grep -i ffmpeg)",
+      "Read(//c/Users/lenovo/Desktop/**)",
+      "PowerShell(Get-Process node -ErrorAction SilentlyContinue)",
+      "PowerShell(Stop-Process -Force)",
+      "PowerShell(& \"F:\\\\Dev\\\\lexiread\\\\node_modules\\\\ytdlp-nodejs\\\\bin\\\\yt-dlp.exe\" --cookies-from-browser edge \"https://www.bilibili.com/video/BV1uPQcYDE3g\" -J --no-playlist 2>&1)",
+      "PowerShell(& \"F:\\\\Dev\\\\lexiread\\\\node_modules\\\\ytdlp-nodejs\\\\bin\\\\yt-dlp.exe\" --version 2>&1)",
+      "PowerShell(& \"F:\\\\Dev\\\\lexiread\\\\node_modules\\\\ytdlp-nodejs\\\\bin\\\\yt-dlp.exe\" --impersonate chrome \"https://www.bilibili.com/video/BV1uPQcYDE3g\" -J --no-playlist 2>&1)",
+      "PowerShell(& \"F:\\\\Dev\\\\lexiread\\\\node_modules\\\\ytdlp-nodejs\\\\bin\\\\yt-dlp.exe\" --extractor-args \"bilibili:player_skip=webpage\" --impersonate chrome \"https://www.bilibili.com/video/BV1uPQcYDE3g\" -J --no-playlist 2>&1)",
+      "PowerShell(& \"F:\\\\Dev\\\\lexiread\\\\node_modules\\\\ytdlp-nodejs\\\\bin\\\\yt-dlp.exe\" --cookies-from-browser edge:\"C:\\\\Users\\\\lenovo\\\\AppData\\\\Local\\\\Microsoft\\\\Edge\\\\User Data\" \"https://www.bilibili.com/video/BV1uPQcYDE3g\" -J --no-playlist 2>&1)",
+      "PowerShell(& \"F:\\\\Dev\\\\lexiread\\\\node_modules\\\\ytdlp-nodejs\\\\bin\\\\yt-dlp.exe\" \"https://www.xiaoyuzhoufm.com/episode/6a2b70644233e62bc54875ed\" -J --no-playlist 2>&1)",
+      "Bash(node -e ' *)",
+      "Bash(mkdir -p \"F:/Dev/lexiread/whisper-cpp/Release\" && mkdir -p \"F:/Dev/lexiread/whisper-cpp/Release/models\" && cp \"F:/Dev/lexiread/test_stt/whisper-cpp/Release/whisper-cli.exe\" \"F:/Dev/lexiread/whisper-cpp/Release/\" && cp \"F:/Dev/lexiread/test_stt/whisper-cpp/Release/\"*.dll \"F:/Dev/lexiread/whisper-cpp/Release/\" && cp \"F:/Dev/lexiread/node_modules/nwhisper/cpp/whisper.cpp/models/ggml-tiny.bin\" \"F:/Dev/lexiread/whisper-cpp/Release/models/\" && echo \"Done\" && ls \"F:/Dev/lexiread/whisper-cpp/Release/\")",
+      "Bash(python -c \"from faster_whisper import WhisperModel; m = WhisperModel\\('tiny', device='cpu', compute_type='int8', download_root='./whisper-models'\\); print\\('Downloaded to ./whisper-models'\\)\")",
+      "Bash(python -c ' *)",
+      "Bash(python -c \"import os; path='./whisper-models/models--Systran--faster-whisper-small/snapshots'; [print\\(os.path.join\\(r,f\\)\\) for r,d,fs in os.walk\\(path\\) for f in fs if os.path.isfile\\(os.path.join\\(r,f\\)\\)]\")",
+      "Bash(whereis yt-dlp *)",
+      "Bash(New-Item -ItemType Directory -Force -Path \"f:\\\\Dev\\\\lexiread\\\\whisper-cpp\\\\Release\", \"f:\\\\Dev\\\\lexiread\\\\whisper-cpp\\\\models\")"
+    ],
+    "additionalDirectories": [
+      "\\tmp",
+      "F:\\Dev\\lexiread\\test_stt\\whisper-cpp\\Release"
     ]
   }
 }

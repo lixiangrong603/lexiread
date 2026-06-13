@@ -5,7 +5,7 @@ import { PageWrapper } from '../components/layout/PageWrapper';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx } from 'clsx';
 import { X } from 'lucide-react';
-import type { ReviewDueWord } from '../types';
+import { languageBadgeClass, type ReviewDueWord } from '../types';
 
 const BATCH_SIZE = 10;
 
@@ -246,7 +246,7 @@ export default function ReviewSession() {
                 <div className="[backface-visibility:hidden] bg-surface rounded-3xl border border-border shadow-sm p-8 flex flex-col items-center justify-center gap-6">
                   <span className={clsx(
                     "inline-flex px-3 py-1 rounded-full text-[10px] font-bold text-white uppercase tracking-wider",
-                    currentWord.language === 'EN' ? "bg-en" : "bg-fr"
+                    languageBadgeClass(currentWord.language)
                   )}>
                     {currentWord.language}
                   </span>

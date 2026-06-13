@@ -454,8 +454,14 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   const [isSaving, setIsSaving] = useState(false);
   const [isImportingSrt, setIsImportingSrt] = useState(false);
   const [showRetranscribeConfirm, setShowRetranscribeConfirm] = useState(false);
+  const [transcribeAction, setTranscribeAction] = useState<'start' | 'retry'>('start');
+  const [retranscribeLang, setRetranscribeLang] = useState<'EN' | 'FR' | 'ZH' | 'auto'>(
+    book.language === 'EN' || book.language === 'FR' || book.language === 'ZH' || book.language === 'auto' ? book.language : 'auto',
+  );
+  const [retranscribeBackend, setRetranscribeBackend] = useState<'auto' | 'local' | 'azure'>('auto');
   const srtInputRef = useRef<HTMLInputElement>(null);
   const [transcriptionProgress, setTranscriptionProgress] = useState<{ wordCount: number; estimatedProgress: number } | null>(null);
+  const bookImportStatus = book.importStatus;
   const articleRef = useRef<HTMLElement>(null);
   const readerShellRef = useRef<HTMLDivElement>(null);
   const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -467,9 +473,9 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
 
   useEffect(() => {
     if (!isAudioBook) return;
-    const activeWord = articleRef.current?.querySelector('.word-active');
-    if (activeWord) {
-      activeWord.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const target = articleRef.current?.querySelector('.sentence-active, .word-active');
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [audioSync.currentTimeMs, isAudioBook]);
 
@@ -493,6 +499,10 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
           if (isAudioBook && normalized.pages.length === 0) {
             const importStatus = payload.importStatus;
 
+            if (importStatus && importStatus !== bookImportStatus) {
+              onUpdateBook({ ...book, importStatus: importStatus as Book['importStatus'], updatedAt: new Date().toISOString() });
+            }
+
             // Check if transcription failed
             if (importStatus === 'failed') {
               setContent(normalized);
@@ -506,17 +516,49 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
               setContent(normalized);
               setIsLoadingContent(false);
               setIsTranscribing(false);
-              const isYouTube = !!(payload as any).sourceUrl;
-              if (isYouTube) {
-                // YouTube books without subtitles: show "Audio book ready" state
-                // so the user sees the audio player and Start Transcription button.
-                return;
-              }
-              setContentError(payload.importError || 'Transcription completed, but no readable text was returned. Try Retry after checking the selected language and audio quality.');
+              // Audio/video book with no transcription yet — show audio player + Start Transcription button
               return;
             }
 
-            // Handle timeout after too many polls
+            // processing status: check if there's a running transcription on the server
+            if (importStatus === 'processing') {
+              try {
+                const tsRes = await fetch(`/api/books/${book.id}/transcription-status`);
+                const tsData = await tsRes.json() as { active: boolean; progress: { wordCount: number; estimatedProgress: number } | null; done: boolean };
+                if (tsData.active) {
+                  // Still transcribing — keep polling indefinitely (reset counter so MAX_POLLS
+                  // only applies when the server has lost track of the transcription)
+                  if (!isTranscribing) {
+                    setIsTranscribing(true);
+                  }
+                  if (tsData.progress) {
+                    setTranscriptionProgress(tsData.progress);
+                  }
+                  setContent(normalized);
+                  setIsLoadingContent(false);
+                  pollCount = 0;
+                  pollTimer = setTimeout(loadContent, 3000);
+                  return;
+                }
+                if (tsData.done) {
+                  // Server finished but pages haven't appeared yet — keep polling briefly
+                  pollCount++;
+                  if (pollCount >= 10) {
+                    setContent(normalized);
+                    setIsLoadingContent(false);
+                    setIsTranscribing(false);
+                    setContentError('Transcription completed, but no readable text was returned. Try Retry after checking the selected language and audio quality.');
+                    return;
+                  }
+                  setContent(normalized);
+                  setIsLoadingContent(false);
+                  pollTimer = setTimeout(loadContent, 3000);
+                  return;
+                }
+              } catch { /* keep polling */ }
+            }
+
+            // Handle timeout — only reachable when the server doesn't know about this transcription
             pollCount++;
             if (pollCount >= MAX_POLLS) {
               setContent(normalized);
@@ -536,7 +578,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
           setContent(normalized);
           setIsLoadingContent(false);
 
-          if (book.importStatus === 'processing' && normalized.pages.length > 0) {
+          if (bookImportStatus === 'processing' && normalized.pages.length > 0) {
             onUpdateBook({
               ...book,
               totalPages: normalized.pages.length,
@@ -583,6 +625,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
 
     eventSource.onerror = () => {
       eventSource.close();
+      setIsTranscribing(false);
     };
 
     return () => {
@@ -614,11 +657,9 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     setPageIndex(nextIndex);
   }, [book.currentPage, content]);
 
-  // Vocab highlight map & regex (memoized)
   const vocabHighlightMap = useMemo(() => buildHighlightMap(savedVocab), [savedVocab]);
   const highlightRegex = useMemo(() => buildHighlightRegex([...vocabHighlightMap.keys()]), [vocabHighlightMap]);
 
-  // Sentence translation highlight map & regex (memoized)
   const sentenceHighlightMap = useMemo(() => buildSentenceHighlightMap(savedTranslations), [savedTranslations]);
   const sentenceHighlightRegex = useMemo(() => buildSentenceHighlightRegex([...sentenceHighlightMap.keys()]), [sentenceHighlightMap]);
 
@@ -731,6 +772,29 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
 
   const pageIndexRef = useRef(pageIndex);
   pageIndexRef.current = pageIndex;
+
+  // Auto-advance page when audio plays past current page's range
+  const autoAdvanceRef = useRef(0);
+  useEffect(() => {
+    if (!isAudioBook || !content || totalPages === 0) return;
+    const segs = activePage?.segments;
+    const words = activePage?.words;
+    const lastEndMs = segs && segs.length > 0
+      ? segs[segs.length - 1].endMs
+      : words && words.length > 0
+        ? words[words.length - 1].endMs
+        : null;
+    if (lastEndMs == null) return;
+
+    if (audioSync.currentTimeMs >= lastEndMs && pageIndex < totalPages - 1) {
+      if (autoAdvanceRef.current !== pageIndex + 1) {
+        autoAdvanceRef.current = pageIndex + 1;
+        updateProgress(pageIndex + 1);
+      }
+    } else {
+      autoAdvanceRef.current = 0;
+    }
+  }, [audioSync.currentTimeMs, isAudioBook, activePage, pageIndex, totalPages, updateProgress]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -965,14 +1029,6 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     });
   }, [pageNotes]);
 
-  const handleNoteHover = useCallback((target: HTMLElement) => {
-    // no-op: hover no longer shows popup
-  }, []);
-
-  const handleNoteLeave = useCallback(() => {
-    // no-op: hover no longer hides popup
-  }, []);
-
   if (isLoadingContent) {
     return (
       <div className="bg-surface border border-border rounded-3xl min-h-[420px] shadow-sm flex items-center justify-center">
@@ -985,7 +1041,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   }
 
   if (contentError || (!content && !isLoadingContent)) {
-    const isAudioError = isAudioBook && (contentError || book.importStatus === 'failed');
+    const isAudioError = isAudioBook && (contentError || bookImportStatus === 'failed');
 
     return (
       <div className="bg-surface border border-border rounded-3xl min-h-[420px] shadow-sm flex items-center justify-center p-8 text-center">
@@ -996,16 +1052,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
           </p>
           {isAudioError && (
             <button
-              onClick={async () => {
-                try {
-                  const r = await fetch(`/api/books/${book.id}/transcribe`, { method: 'POST' });
-                  if (r.ok) {
-                    setIsTranscribing(true);
-                    setContentError('');
-                    setRetryCount((c) => c + 1);
-                  }
-                } catch { /* ignore */ }
-              }}
+              onClick={() => { setTranscribeAction('retry'); setShowRetranscribeConfirm(true); }}
               className="mt-2 px-4 py-2 bg-accent text-white rounded-full text-xs font-bold hover:bg-opacity-90 transition-all"
             >
               Retry Transcription
@@ -1017,7 +1064,8 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   }
 
   const isAudioProcessing = isAudioBook && content && content.pages.length === 0 && !contentError && isTranscribing;
-  const isAudioWaiting = isAudioBook && content && content.pages.length === 0 && !contentError && !isTranscribing;
+  const isAudioDownloading = isAudioBook && content && content.pages.length === 0 && !contentError && !isTranscribing && bookImportStatus === 'processing';
+  const isAudioWaiting = isAudioBook && content && content.pages.length === 0 && !contentError && !isTranscribing && bookImportStatus === 'ready';
 
   return (
     <div ref={readerShellRef} className="relative">
@@ -1090,7 +1138,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                       <span className="text-[7px] font-bold">SRT</span>
                     </button>
                     <button
-                      onClick={() => setShowRetranscribeConfirm(true)}
+                      onClick={() => { setRetranscribeLang(book.language); setTranscribeAction('retry'); setShowRetranscribeConfirm(true); }}
                       className="w-6 h-6 rounded-full border border-border flex items-center justify-center text-text-secondary hover:bg-bg transition-colors flex-shrink-0"
                       aria-label="Re-transcribe audio"
                       title="Re-transcribe"
@@ -1258,6 +1306,16 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                   )}
                 </div>
               </div>
+            ) : isAudioDownloading ? (
+              <div className="flex items-center justify-center min-h-[320px]">
+                <div className="flex flex-col items-center gap-5 max-w-sm text-center">
+                  <Loader2 size={32} className="text-accent animate-spin" />
+                  <p className="text-sm font-bold text-text-primary">Downloading audio…</p>
+                  <p className="text-xs text-text-secondary leading-relaxed">
+                    The audio is still being downloaded. This may take a minute or two depending on the file size.
+                  </p>
+                </div>
+              </div>
             ) : isAudioWaiting ? (
               <div className="flex items-center justify-center min-h-[320px]">
                 <div className="flex flex-col items-center gap-5 max-w-sm text-center">
@@ -1267,12 +1325,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                   </p>
                   <div className="flex items-center gap-3">
                     <button
-                      onClick={async () => {
-                        try {
-                          const r = await fetch(`/api/books/${book.id}/transcribe`, { method: 'POST' });
-                          if (r.ok) { setIsTranscribing(true); setContentError(''); setRetryCount((c) => c + 1); }
-                        } catch { /* ignore */ }
-                      }}
+                      onClick={() => { setTranscribeAction('start'); setShowRetranscribeConfirm(true); }}
                       className="px-5 py-2.5 bg-accent text-white rounded-full text-xs font-bold hover:bg-opacity-90 transition-all"
                     >
                       Start Transcription
@@ -1337,8 +1390,38 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                 onMouseUp={handleSelection}
                 className="reader-body max-w-4xl mx-auto font-serif text-[1.45rem] leading-[2.05] text-text-primary selection:bg-accent selection:text-white"
               >
-                {isAudioBook && activePage.words
-                  ? renderedParagraphs.reduce((acc, paragraph, index) => {
+                {isAudioBook && activePage.segments && activePage.segments.length > 0
+                  ? (() => {
+                      const SENTENCE_END = /[.!?。！？]$/;
+                      const result: React.ReactNode[] = [];
+                      for (let i = 0; i < activePage.segments.length; i++) {
+                        const seg = activePage.segments[i];
+                        const isActive = audioSync.currentTimeMs >= seg.startMs && audioSync.currentTimeMs < seg.endMs;
+                        const prevEndMs = i > 0 ? activePage.segments[i - 1].endMs : 0;
+                        if (i > 0 && seg.startMs - prevEndMs > 2000) {
+                          result.push(<div key={`pb_${i}`} className="h-6" />);
+                        }
+                        const segContent = (highlightRegex || sentenceHighlightRegex)
+                          ? tokenizeParagraphCombined(seg.text, sentenceHighlightMap, sentenceHighlightRegex, vocabHighlightMap, highlightRegex, handleVocabClick, handleSentenceClick)
+                          : seg.text;
+                        const endsWithPunct = SENTENCE_END.test(seg.text.trim());
+                        result.push(
+                          <span
+                            key={`seg_${activePage.pageNumber}_${i}`}
+                            data-segment-start={seg.startMs}
+                            data-segment-end={seg.endMs}
+                            className={`sentence-timed${isActive ? ' sentence-active' : ''}`}
+                            onClick={() => audioSync.seek(seg.startMs)}
+                          >
+                            {segContent}
+                          </span>,
+                        );
+                        result.push(endsWithPunct ? <br key={`br_${i}`} /> : <span key={`segsp_${i}`}> </span>);
+                      }
+                      return result;
+                    })()
+                  : isAudioBook && activePage.words
+                    ? renderedParagraphs.reduce((acc, paragraph, index) => {
                       const { elements, consumed } = renderAudioParagraph(
                         paragraph,
                         activePage.words,
@@ -1566,10 +1649,41 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <p className="text-sm font-bold text-text-primary">Re-transcribe Audio</p>
-                  <p className="text-xs text-text-secondary mt-1 leading-relaxed">
-                    This will discard the current transcription and re-run speech recognition. This may take a few minutes.
+                  <p className="text-sm font-bold text-text-primary">
+                    {transcribeAction === 'start' ? 'Start Transcription' : 'Re-transcribe Audio'}
                   </p>
+                  <p className="text-xs text-text-secondary mt-1 leading-relaxed">
+                    {transcribeAction === 'start'
+                      ? 'Generate word-synced transcript for this book. This may take a few minutes.'
+                      : 'This will discard the current transcription and re-run speech recognition. This may take a few minutes.'}
+                  </p>
+                  <div className="mt-3 space-y-3">
+                    <div>
+                      <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1">Language</label>
+                      <select
+                        className="w-full px-3 py-2 bg-bg border border-border rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-accent/20"
+                        value={retranscribeLang}
+                        onChange={(e) => setRetranscribeLang(e.target.value as 'EN' | 'FR' | 'ZH' | 'auto')}
+                      >
+                        <option value="auto">Auto-detect</option>
+                        <option value="EN">English</option>
+                        <option value="FR">French</option>
+                        <option value="ZH">Chinese</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1">Engine</label>
+                      <select
+                        className="w-full px-3 py-2 bg-bg border border-border rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-accent/20"
+                        value={retranscribeBackend}
+                        onChange={(e) => setRetranscribeBackend(e.target.value as 'auto' | 'local' | 'azure')}
+                      >
+                        <option value="auto">Auto (local first, then Azure)</option>
+                        <option value="local">Local (faster-whisper / whisper.cpp)</option>
+                        <option value="azure">Azure Speech</option>
+                      </select>
+                    </div>
+                  </div>
                 </div>
                 <button
                   onClick={() => setShowRetranscribeConfirm(false)}
@@ -1589,7 +1703,11 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                   onClick={async () => {
                     setShowRetranscribeConfirm(false);
                     try {
-                      const r = await fetch(`/api/books/${book.id}/transcribe`, { method: 'POST' });
+                      const r = await fetch(`/api/books/${book.id}/transcribe`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ language: retranscribeLang, backend: retranscribeBackend }),
+                      });
                       if (r.ok) {
                         setIsTranscribing(true);
                         setContentError('');

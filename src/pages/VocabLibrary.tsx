@@ -5,6 +5,7 @@ import { Search, Filter, BookIcon, Trash2, ExternalLink, BookMarked, CirclePause
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx } from 'clsx';
 import { Link } from 'react-router-dom';
+import { languageBadgeClass } from '../types';
 
 export default function VocabLibrary() {
   const { state, dispatch, reviewStats, refreshReviewStats } = useApp();
@@ -123,7 +124,7 @@ export default function VocabLibrary() {
                   <div className="flex items-center gap-2 lg:flex-col lg:items-start lg:gap-1">
                     <span className={clsx(
                       "inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white uppercase tracking-wider",
-                      v.language === 'EN' ? "bg-en" : "bg-fr"
+                      languageBadgeClass(v.language)
                     )}>
                       {v.language}
                     </span>

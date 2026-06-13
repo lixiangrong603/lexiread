@@ -10,6 +10,12 @@ extraResources:
     to: ffmpeg
   - from: yt-dlp
     to: yt-dlp
+  - from: whisper-models
+    to: whisper-models
+  - from: whisper-cpp
+    to: whisper-cpp
+  - from: server/faster_whisper_transcribe.py
+    to: server/faster_whisper_transcribe.py
 
 files:
   - dist/**/*

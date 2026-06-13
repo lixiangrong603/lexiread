@@ -464,7 +464,7 @@ export class DictionaryRegistry {
     }
   }
 
-  list(language?: 'EN' | 'FR'): DictionaryMeta[] {
+  list(language?: 'EN' | 'FR' | 'ZH' | 'auto'): DictionaryMeta[] {
     const result: DictionaryMeta[] = [];
     for (const [id, { config }] of this.services) {
       if (!language || config.language === language) {
@@ -495,8 +495,8 @@ export class DictionaryRegistry {
     return { id: entry.config.id, name: entry.config.name, language: entry.config.language };
   }
 
-  getDefaultId(language: 'EN' | 'FR'): string | undefined {
-    return this.list(language)[0]?.id;
+  getDefaultId(language: 'EN' | 'FR' | 'ZH' | 'auto'): string | undefined {
+    return this.list(language === 'auto' ? 'EN' : language)[0]?.id;
   }
 }
 

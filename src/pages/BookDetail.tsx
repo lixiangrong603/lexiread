@@ -9,7 +9,7 @@ import { SavedVocabLookupPanel, getLookupPanelPosition } from '../components/rea
 import { ArrowLeft, Trash2, Calendar, Pencil, X } from 'lucide-react';
 import { clsx } from 'clsx';
 import { AnimatePresence, motion } from 'motion/react';
-import type { Book, JumpTarget, TranslatedSentence, VocabEntry, ReadingNote } from '../types';
+import { languageBadgeClass, languageDisplayName, type Book, type JumpTarget, type TranslatedSentence, type VocabEntry, type ReadingNote } from '../types';
 
 export default function BookDetail() {
   const { id } = useParams();
@@ -232,7 +232,7 @@ export default function BookDetail() {
             <button
               type="button"
               onClick={() => {
-                const nextLang = book.language === 'EN' ? 'FR' as const : 'EN' as const;
+                const nextLang = book.language === 'EN' ? 'FR' as const : book.language === 'FR' ? 'ZH' as const : 'EN' as const;
                 dispatch({
                   type: 'UPDATE_BOOK',
                   payload: { ...book, language: nextLang, updatedAt: new Date().toISOString() },
@@ -240,11 +240,11 @@ export default function BookDetail() {
               }}
               className={clsx(
                 "px-3 py-1 rounded-full text-[10px] font-bold text-white uppercase tracking-widest shadow-sm hover:opacity-80 active:scale-95 transition-all cursor-pointer",
-                book.language === 'EN' ? "bg-en" : "bg-fr"
+                languageBadgeClass(book.language)
               )}
               title="Click to switch language"
             >
-              {book.language === 'EN' ? 'English' : 'French'}
+              {languageDisplayName(book.language)}
             </button>
             <span className="text-text-muted text-[10px] font-bold uppercase tracking-widest flex items-center gap-1.5 bg-surface px-3 py-1 rounded-full border border-border">
               <Calendar size={12} />
@@ -315,8 +315,8 @@ export default function BookDetail() {
           )}
         </div>
 
-        <aside className="space-y-6 lg:self-stretch">
-          <div className="bg-surface border border-border rounded-3xl overflow-hidden flex flex-col max-h-[75vh] lg:max-h-[calc(100vh-14rem)] shadow-sm">
+        <aside className="space-y-6 lg:self-stretch lg:h-full">
+          <div className="bg-surface border border-border rounded-3xl overflow-hidden flex flex-col max-h-[75vh] lg:max-h-full lg:h-full shadow-sm">
             <div className="flex border-b border-bg">
               {([
                 ['words', 'Words'],

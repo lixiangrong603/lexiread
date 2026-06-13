@@ -3,8 +3,8 @@ import path from 'path';
 import { pathToFileURL } from 'url';
 import { EPub } from 'epub2';
 import { PDFParse } from 'pdf-parse';
-import type { ParsedBookContent, ReaderPage, ReaderTocEntry, WordTimestamp } from '../src/types';
-import type { TranscriptionWord } from './transcriptionService';
+import type { PageSegment, ParsedBookContent, ReaderPage, ReaderTocEntry, WordTimestamp } from '../src/types';
+import { buildSegmentsFromWords, type TranscriptionSegment, type TranscriptionWord } from './transcriptionService';
 
 const PAGE_TARGET_LENGTH = 2200;
 
@@ -191,7 +191,7 @@ export async function parseImportedDocument(options: {
   bookId: string;
   filePath: string;
   fileName: string;
-  language: 'EN' | 'FR';
+  language: 'EN' | 'FR' | 'ZH' | 'auto';
   contentType: 'PDF' | 'EPUB';
 }): Promise<ParsedBookContent> {
   const { bookId, filePath, fileName, language, contentType } = options;
@@ -280,6 +280,7 @@ export function buildPagesFromTranscription(
   words: TranscriptionWord[],
   prefix = 'Segment',
   fullText?: string,
+  segments?: TranscriptionSegment[],
 ): ReaderPage[] {
   const pages: ReaderPage[] = [];
   let currentWords: TranscriptionWord[] = [];
@@ -349,6 +350,21 @@ export function buildPagesFromTranscription(
   for (let index = 0; index < pageWordsList.length; index += 1) {
     const pageWords = pageWordsList[index];
     const text = pageTexts[index] ?? pageWords.map((w) => w.text).join(' ');
+    const pageFirstMs = pageWords[0].startMs;
+    const pageLastMs = pageWords[pageWords.length - 1].endMs;
+
+    // Assign segments that overlap this page's time range.
+    // If no segments provided, synthesize from words using pause detection.
+    const effectiveSegments = (segments && segments.length > 0)
+      ? segments
+      : buildSegmentsFromWords(pageWords);
+    const pageSegments: PageSegment[] = [];
+    for (const seg of effectiveSegments) {
+      if (seg.endMs <= pageFirstMs) continue;
+      if (seg.startMs >= pageLastMs) break;
+      pageSegments.push({ text: seg.text, startMs: seg.startMs, endMs: seg.endMs });
+    }
+
     pages.push({
       pageNumber: pages.length + 1,
       label: `${prefix} ${pages.length + 1}`,
@@ -360,6 +376,7 @@ export function buildPagesFromTranscription(
         startMs: w.startMs,
         endMs: w.endMs,
       })),
+      segments: pageSegments.length > 0 ? pageSegments : undefined,
     });
   }
 

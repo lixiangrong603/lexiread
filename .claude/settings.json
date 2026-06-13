@@ -1,3 +1,10 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(node -e ' *)",
+      "Bash(node -e \"const { findYtdlpBinary } = require\\('ytdlp-nodejs'\\); console.log\\('binary:', findYtdlpBinary\\(\\)\\);\")",
+      "PowerShell(& \"F:\\\\Dev\\\\lexiread\\\\node_modules\\\\ytdlp-nodejs\\\\bin\\\\yt-dlp.exe\" --impersonate chrome \"https://www.bilibili.com/video/BV1uPQcYDE3g\" -J --no-playlist 2>&1)"
+    ]
+  },
   "enabledPlugins": {}
 }
