@@ -3,6 +3,10 @@ import path from 'path';
 import { pathToFileURL } from 'url';
 import { EPub } from 'epub2';
 import { PDFParse } from 'pdf-parse';
+import mammoth from 'mammoth';
+import { JSDOM } from 'jsdom';
+import { Readability } from '@mozilla/readability';
+import sanitizeHtmlLib from 'sanitize-html';
 import type { PageSegment, ParsedBookContent, ReaderPage, ReaderTocEntry, WordTimestamp } from '../src/types';
 import { buildSegmentsFromWords, type TranscriptionSegment, type TranscriptionWord } from './transcriptionService';
 
@@ -10,6 +14,7 @@ const PAGE_TARGET_LENGTH = 2200;
 
 function normalizeWhitespace(input: string) {
   return input
+    .normalize('NFC')
     .replace(/\r/g, '')
     .replace(/\u00a0/g, ' ')
     .replace(/[ \t]+/g, ' ')
@@ -134,7 +139,7 @@ function buildPagedContent(pages: Array<{ label: string; text: string }>) {
 }
 
 function inferTitle(fileName: string) {
-  return path.basename(fileName, path.extname(fileName));
+  return path.basename(fileName, path.extname(fileName)).replace(/_+/g, ' ').trim();
 }
 
 function normalizeHref(input: string | undefined) {
@@ -192,7 +197,7 @@ export async function parseImportedDocument(options: {
   filePath: string;
   fileName: string;
   language: 'EN' | 'FR' | 'ZH' | 'auto';
-  contentType: 'PDF' | 'EPUB';
+  contentType: 'PDF' | 'EPUB' | 'TEXT';
 }): Promise<ParsedBookContent> {
   const { bookId, filePath, fileName, language, contentType } = options;
 
@@ -228,6 +233,32 @@ export async function parseImportedDocument(options: {
     } finally {
       await parser.destroy();
     }
+  }
+
+  if (contentType === 'TEXT') {
+    const extension = path.extname(fileName).toLowerCase();
+    const buffer = await readFile(filePath);
+    const textContent = buffer.toString('utf-8');
+
+    if (extension === '.md') {
+      return {
+        ...parseMarkdownContent(textContent, fileName, language),
+        id: bookId,
+      };
+    }
+
+    if (extension === '.docx') {
+      return {
+        ...await parseDocxContent(filePath, fileName, language),
+        id: bookId,
+      };
+    }
+
+    // .txt and other text files
+    return {
+      ...parseTextContent(textContent, fileName, language),
+      id: bookId,
+    };
   }
 
   const epub = await EPub.createAsync(filePath);
@@ -381,4 +412,447 @@ export function buildPagesFromTranscription(
   }
 
   return pages;
+}
+
+// ── HTML utilities ──
+
+const SANITIZE_OPTIONS: sanitizeHtmlLib.IOptions = {
+  allowedTags: [
+    'p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'b', 'strong', 'i', 'em', 'u', 'a', 'br', 'hr',
+    'ul', 'ol', 'li', 'blockquote', 'pre', 'code',
+    'img', 'table', 'thead', 'tbody', 'tr', 'td', 'th',
+    'sub', 'sup', 'span',
+  ],
+  allowedAttributes: {
+    a: ['href', 'title'],
+    img: ['src', 'alt', 'width', 'height'],
+    td: ['colspan', 'rowspan'],
+    th: ['colspan', 'rowspan'],
+  },
+  allowedSchemes: ['http', 'https', 'mailto'],
+  transformTags: {
+    a: (tagName, attribs) => ({
+      tagName,
+      attribs: { ...attribs, target: '_blank', rel: 'noopener noreferrer' },
+    }),
+  },
+};
+
+function sanitizeHtml(html: string): string {
+  return sanitizeHtmlLib(html, SANITIZE_OPTIONS);
+}
+
+const BLOCK_TAGS = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote', 'pre', 'table', 'hr', 'ul', 'ol', 'section', 'article', 'header', 'footer']);
+
+function splitHtmlIntoPages(
+  html: string,
+  prefix = 'Page',
+  pageSize = PAGE_TARGET_LENGTH,
+): Array<{ text: string; html: string; label: string }> {
+  const sanitized = sanitizeHtml(html);
+  const dom = new JSDOM(`<body>${sanitized}</body>`);
+  const body = dom.window.document.body;
+  const children = Array.from(body.childNodes);
+
+  const pages: Array<{ text: string; html: string; label: string }> = [];
+  let currentNodes: Node[] = [];
+  let currentLength = 0;
+
+  const pushPage = () => {
+    if (currentNodes.length === 0) return;
+
+    const container = dom.window.document.createElement('div');
+    for (const node of currentNodes) {
+      container.appendChild(node.cloneNode(true));
+    }
+
+    const pageHtml = container.innerHTML;
+    const pageText = stripHtml(pageHtml);
+
+    if (pageText.trim()) {
+      pages.push({
+        text: pageText,
+        html: pageHtml,
+        label: `${prefix} ${pages.length + 1}`,
+      });
+    }
+
+    currentNodes = [];
+    currentLength = 0;
+  };
+
+  for (const node of children) {
+    const isBlock = node.nodeType === 1 && BLOCK_TAGS.has((node as Element).tagName.toLowerCase());
+    const isBr = node.nodeType === 1 && (node as Element).tagName.toLowerCase() === 'br';
+
+    if (!isBlock && !isBr && node.nodeType !== 3) {
+      currentNodes.push(node);
+      currentLength += node.textContent?.length ?? 0;
+      continue;
+    }
+
+    const nodeLen = node.textContent?.length ?? 0;
+    const nextLength = currentLength > 0 ? currentLength + nodeLen : nodeLen;
+
+    if (currentLength > 0 && nextLength > pageSize) {
+      pushPage();
+    }
+
+    currentNodes.push(node);
+    currentLength = currentLength > 0 ? currentLength + nodeLen : nodeLen;
+  }
+
+  pushPage();
+  return pages;
+}
+
+function closeListTag(tag: string | null): string {
+  return tag === 'ul' ? '</ul>' : tag === 'ol' ? '</ol>' : '';
+}
+
+function markdownToHtml(md: string): string {
+  let html = md;
+
+  // Fenced code blocks
+  html = html.replace(/```\w*\n([\s\S]*?)```/g, (_, code) => {
+    return `<pre><code>${code.trim()}</code></pre>`;
+  });
+
+  const lines = html.split('\n');
+  const resultLines: string[] = [];
+  let listTag: string | null = null;
+
+  for (const line of lines) {
+    // Headings
+    const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
+      if (listTag) { resultLines.push(closeListTag(listTag)); listTag = null; }
+      const level = headingMatch[1].length;
+      resultLines.push(`<h${level}>${headingMatch[2]}</h${level}>`);
+      continue;
+    }
+
+    // Horizontal rules
+    if (/^[-*_]{3,}\s*$/.test(line.trim())) {
+      if (listTag) { resultLines.push(closeListTag(listTag)); listTag = null; }
+      resultLines.push('<hr>');
+      continue;
+    }
+
+    // Blockquotes
+    const blockquoteMatch = line.match(/^>\s?(.*)$/);
+    if (blockquoteMatch) {
+      if (listTag) { resultLines.push(closeListTag(listTag)); listTag = null; }
+      resultLines.push(`<blockquote><p>${blockquoteMatch[1]}</p></blockquote>`);
+      continue;
+    }
+
+    // Unordered list
+    const ulMatch = line.match(/^(\s*)[-*+]\s+(.+)$/);
+    if (ulMatch) {
+      if (listTag !== 'ul') {
+        if (listTag) resultLines.push(closeListTag(listTag));
+        resultLines.push('<ul>');
+        listTag = 'ul';
+      }
+      resultLines.push(`<li>${ulMatch[2]}</li>`);
+      continue;
+    }
+
+    // Ordered list
+    const olMatch = line.match(/^(\s*)\d+\.\s+(.+)$/);
+    if (olMatch) {
+      if (listTag !== 'ol') {
+        if (listTag) resultLines.push(closeListTag(listTag));
+        resultLines.push('<ol>');
+        listTag = 'ol';
+      }
+      resultLines.push(`<li>${olMatch[2]}</li>`);
+      continue;
+    }
+
+    if (listTag) { resultLines.push(closeListTag(listTag)); listTag = null; }
+
+    if (!line.trim()) {
+      resultLines.push('');
+      continue;
+    }
+
+    resultLines.push(line);
+  }
+
+  if (listTag) { resultLines.push(closeListTag(listTag)); }
+
+  html = resultLines.join('\n');
+
+  // Wrap non-tag text in <p>
+  html = html.replace(/(?:^|\n\n+)(?!(?:<[^>]+>|\s*$))([^<]+?)(?=(?:\n\n+|$))/g, (_, text) => {
+    return `\n\n<p>${text.trim()}</p>`;
+  });
+
+  // Wrap remaining inline text at boundaries
+  html = html.replace(/^(?!(?:<[^>]+>|\s*$))(.+)$/gm, (_, text) => {
+    if (text.trim()) return `<p>${text.trim()}</p>`;
+    return text;
+  });
+
+  // Inline formatting
+  html = html
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+    .replace(/_([^_]+)_/g, '<em>$1</em>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
+    .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1">')
+    .replace(/\[([^\]]*)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+
+  return sanitizeHtml(html);
+}
+
+// ── TEXT format parsers ──
+
+interface MdHeading {
+  text: string;
+  level: number;
+  position: number;
+}
+
+function mapHeadingsToPages(headings: MdHeading[], pages: { pageNumber: number; text: string }[], idPrefix: string): ReaderTocEntry[] {
+  const toc: ReaderTocEntry[] = [];
+  for (const heading of headings) {
+    for (const page of pages) {
+      if (page.text.includes(heading.text)) {
+        toc.push({
+          id: `${idPrefix}_h_${toc.length + 1}`,
+          label: heading.text,
+          level: Math.min(heading.level - 1, 2),
+          pageNumber: page.pageNumber,
+        });
+        break;
+      }
+    }
+  }
+  return toc;
+}
+
+function stripMarkdown(md: string): { text: string; headings: MdHeading[] } {
+  const headings: MdHeading[] = [];
+
+  const lines = md.split('\n');
+  const cleanedLines: string[] = [];
+  let position = 0;
+
+  for (const line of lines) {
+    const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const headingText = headingMatch[2].trim();
+      if (headingText) {
+        headings.push({ text: headingText, level, position });
+      }
+    }
+    const cleaned = line
+      .replace(/`{3,}[\s\S]*?`{3,}/g, ' ')
+      .replace(/`[^`]+`/g, '$1')
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '')
+      .replace(/\[([^\]]*)\]\([^)]+\)/g, '$1')
+      .replace(/\*{1,3}([^*]+)\*{1,3}/g, '$1')
+      .replace(/_{1,3}([^_]+)_{1,3}/g, '$1')
+      .replace(/~~([^~]+)~~/g, '$1')
+      .replace(/^\s*#{1,6}\s+/g, '')
+      .replace(/^\s*>\s*/g, '')
+      .replace(/^\s*[-*+]\s+/g, '')
+      .replace(/^\s*\d+\.\s+/g, '')
+      .replace(/^[-*_]{3,}\s*$/g, '')
+      .trim();
+
+    if (cleaned) {
+      cleanedLines.push(cleaned);
+      position += cleaned.length + 1;
+    } else {
+      position += 1;
+    }
+  }
+
+  return { text: cleanedLines.join('\n'), headings };
+}
+
+export function parseTextContent(
+  text: string,
+  fileName: string,
+  language: 'EN' | 'FR' | 'ZH' | 'auto',
+): ParsedBookContent {
+  const fileId = `text_${Date.now()}`;
+  const pages = splitIntoReadablePages(text, 'Page');
+
+  if (pages.length === 0) {
+    throw new Error('No readable text found in this file.');
+  }
+
+  return {
+    id: fileId,
+    title: inferTitle(fileName),
+    author: 'Unknown author',
+    language,
+    contentType: 'TEXT',
+    sourceFileName: fileName,
+    pages: buildPagedContent(pages.map((p) => ({ label: p.label, text: p.text }))),
+    toc: [],
+    bookmarks: [],
+    extractedAt: new Date().toISOString(),
+  };
+}
+
+export function parseMarkdownContent(
+  md: string,
+  fileName: string,
+  language: 'EN' | 'FR' | 'ZH' | 'auto',
+): ParsedBookContent {
+  // Extract headings from original MD for TOC
+  const { headings } = stripMarkdown(md);
+
+  const html = markdownToHtml(md);
+  const splitResult = splitHtmlIntoPages(html, 'Page');
+
+  if (splitResult.length === 0) {
+    throw new Error('No readable text found in this Markdown file.');
+  }
+
+  const pages: ReaderPage[] = splitResult.map((item, index) => ({
+    pageNumber: index + 1,
+    label: item.label,
+    text: item.text,
+    html: item.html,
+    startOffset: 0,
+    endOffset: item.text.length,
+  }));
+
+  const toc = mapHeadingsToPages(headings, pages, 'md');
+
+  return {
+    id: `md_${Date.now()}`,
+    title: inferTitle(fileName),
+    author: 'Unknown author',
+    language,
+    contentType: 'TEXT',
+    sourceFileName: fileName,
+    pages,
+    toc,
+    bookmarks: [],
+    extractedAt: new Date().toISOString(),
+  };
+}
+
+export async function parseDocxContent(
+  filePath: string,
+  fileName: string,
+  language: 'EN' | 'FR' | 'ZH' | 'auto',
+): Promise<ParsedBookContent> {
+  const buffer = await readFile(filePath);
+
+  const htmlResult = await mammoth.convertToHtml({ buffer });
+  const rawHtml = htmlResult.value;
+
+  if (!rawHtml.trim() || rawHtml === '<p></p>') {
+    throw new Error('No readable text found in this Word document.');
+  }
+
+  // Extract headings for TOC before processing
+  const headingRegex = /<h([1-6])[^>]*>(.+?)<\/h\1>/gi;
+  const headings: MdHeading[] = [];
+  let headingMatch: RegExpExecArray | null;
+  let pos = 0;
+  while ((headingMatch = headingRegex.exec(rawHtml)) !== null) {
+    const hText = headingMatch[2].replace(/<[^>]+>/g, '').trim();
+    if (hText) {
+      headings.push({ text: hText, level: parseInt(headingMatch[1], 10), position: pos++ });
+    }
+  }
+
+  const sanitized = sanitizeHtml(rawHtml);
+  const splitResult = splitHtmlIntoPages(sanitized, 'Page');
+
+  if (splitResult.length === 0) {
+    throw new Error('No readable text found in this Word document.');
+  }
+
+  const pages: ReaderPage[] = splitResult.map((item, index) => ({
+    pageNumber: index + 1,
+    label: item.label,
+    text: item.text,
+    html: item.html,
+    startOffset: 0,
+    endOffset: item.text.length,
+  }));
+
+  const toc = mapHeadingsToPages(headings, pages, 'docx');
+
+  return {
+    id: `docx_${Date.now()}`,
+    title: inferTitle(fileName),
+    author: 'Unknown author',
+    language,
+    contentType: 'TEXT',
+    sourceFileName: fileName,
+    pages,
+    toc,
+    bookmarks: [],
+    extractedAt: new Date().toISOString(),
+  };
+}
+
+export function parseWebContent(
+  html: string,
+  sourceUrl: string,
+  language: 'EN' | 'FR' | 'ZH' | 'auto',
+  title?: string,
+): { content: ParsedBookContent; title: string } {
+  const doc = new JSDOM(html, { url: sourceUrl });
+  const reader = new Readability(doc.window.document);
+  const article = reader.parse();
+
+  if (!article) {
+    throw new Error('Could not extract readable content from this web page.');
+  }
+
+  const extractedTitle = article.title?.trim() || title || sourceUrl;
+  const articleHtml = article.content || '';
+
+  if (!articleHtml.trim()) {
+    throw new Error('No readable text found on this web page.');
+  }
+
+  const splitResult = splitHtmlIntoPages(articleHtml, 'Page');
+
+  if (splitResult.length === 0) {
+    throw new Error('No readable text found on this web page.');
+  }
+
+  const pages: ReaderPage[] = splitResult.map((item, index) => ({
+    pageNumber: index + 1,
+    label: item.label,
+    text: item.text.normalize('NFC'),
+    html: item.html.normalize('NFC'),
+    startOffset: 0,
+    endOffset: item.text.length,
+  }));
+
+  return {
+    content: {
+      id: `web_${Date.now()}`,
+      title: extractedTitle,
+      author: article.byline?.trim() || 'Unknown author',
+      language,
+      contentType: 'TEXT',
+      sourceFileName: sourceUrl,
+      pages,
+      toc: [],
+      bookmarks: [],
+      extractedAt: new Date().toISOString(),
+      sourceUrl,
+    },
+    title: extractedTitle,
+  };
 }

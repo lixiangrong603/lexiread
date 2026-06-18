@@ -11,8 +11,8 @@ const ROOT = path.join(__dirname, '..');
 const RELEASE_DIR = path.join(ROOT, 'whisper-cpp', 'Release');
 const MODELS_DIR = path.join(ROOT, 'whisper-cpp', 'models');
 
-const WHISPER_VERSION = 'v1.7.5';
-const MODEL_NAME = 'ggml-tiny.bin';
+const WHISPER_VERSION = 'v1.8.0';
+const MODEL_NAME = 'ggml-small.bin';
 
 const platform = process.platform;
 const isWin = platform === 'win32';

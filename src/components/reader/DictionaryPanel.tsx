@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { BookmarkPlus, BookOpen, Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
+import DOMPurify from 'dompurify';
 import { BUILTIN_DICTIONARIES, type Book, type DictionaryMeta, type LookupResult, type VocabEntry } from '../../types';
+import { useLanguage } from '../../context/LanguageContext';
 
 function orderDictionaries(dicts: DictionaryMeta[], preferredLanguage: Book['language']) {
   return [...dicts].sort((left, right) => {
@@ -47,6 +49,7 @@ export function applyConjugationCollapse(container: HTMLElement): () => void {
 }
 
 function DictResultBody({
+  t,
   lookupResult,
   isLoading,
   lookupError,
@@ -56,6 +59,7 @@ function DictResultBody({
   dictPanelRef,
   footer,
 }: {
+  t: (key: string, params?: Record<string, string | number>) => string;
   lookupResult: LookupResult | null;
   isLoading: boolean;
   lookupError: string;
@@ -69,7 +73,7 @@ function DictResultBody({
     return (
       <div className="py-8 flex flex-col items-center justify-center text-text-muted gap-2">
         <Loader2 size={24} className="animate-spin text-accent" />
-        <span className="text-[10px] font-bold uppercase tracking-[0.2em]">Looking up</span>
+        <span className="text-[10px] font-bold uppercase tracking-[0.2em]">{t('translation.translating')}</span>
       </div>
     );
   }
@@ -83,10 +87,10 @@ function DictResultBody({
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-3">
           <span className="px-2.5 py-1 rounded-full bg-bg text-[10px] font-bold uppercase tracking-[0.16em] text-text-secondary">
-            {lookupResult.source === 'dictionary' ? 'Local Dictionary' : 'AI Lookup'}
+            {lookupResult.source === 'dictionary' ? t('dict.localDictionary') : t('dict.aiLookup')}
           </span>
           {lookupResult.matchedTerm && lookupResult.matchedTerm !== lookupResult.word ? (
-            <span className="text-[10px] text-text-muted">Matched {lookupResult.matchedTerm}</span>
+            <span className="text-[10px] text-text-muted">{t('dict.matched', { word: lookupResult.matchedTerm })}</span>
           ) : null}
         </div>
 
@@ -101,13 +105,13 @@ function DictResultBody({
             ref={dictPanelRef}
             className={getDictionaryHtmlClassName(renderedDictionaryId)}
             data-dictionary-id={renderedDictionaryId}
-            dangerouslySetInnerHTML={{ __html: lookupResult.details }}
+            dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(lookupResult.details) }}
           />
         ) : null}
 
         {lookupResult.example ? (
           <div className="space-y-1">
-            <p className="text-[10px] font-bold text-text-muted uppercase tracking-tight">Example</p>
+            <p className="text-[10px] font-bold text-text-muted uppercase tracking-tight">{t('dict.example')}</p>
             <p className="text-sm italic text-text-primary leading-snug">"{lookupResult.example}"</p>
             {lookupResult.example_translation ? (
               <p className="text-xs text-text-secondary">{lookupResult.example_translation}</p>
@@ -122,13 +126,13 @@ function DictResultBody({
 
   return (
     <div className="py-4 text-center">
-      <p className="text-xs text-red-500">{lookupError || 'Lookup failed. Try again.'}</p>
+      <p className="text-xs text-red-500">{lookupError || t('dict.lookupFailed')}</p>
       {canUseAiLookup && onUseAiLookup ? (
         <button
           onClick={onUseAiLookup}
           className="mt-3 inline-flex items-center justify-center px-3 py-2 rounded-full bg-accent text-white text-[11px] font-bold tracking-wide hover:bg-accent/90 transition-colors"
         >
-          Use AI Lookup
+          {t('dict.useAiLookup')}
         </button>
       ) : null}
     </div>
@@ -140,6 +144,7 @@ interface DictionaryPanelProps {
   language: Book['language'];
   panelTop: number;
   panelLeft?: number;
+  maxPanelHeight?: number;
   onClose: () => void;
   readOnly?: boolean;
   readOnlyFooter?: React.ReactNode;
@@ -165,6 +170,7 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
     language,
     panelTop,
     panelLeft,
+    maxPanelHeight,
     onClose,
     readOnly = false,
     readOnlyFooter,
@@ -182,6 +188,7 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
     savedVocab,
     onSaveVocab,
   } = props;
+  const { t } = useLanguage();
   const isEditable = !readOnly;
 
   const [dictionaries, setDictionaries] = useState<DictionaryMeta[]>([]);
@@ -271,11 +278,11 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
 
       if (!response.ok) {
         if (payload.code === 'DICTIONARY_NOT_FOUND') {
-          setLookupError(payload.error || 'No local dictionary result found for this word.');
+          setLookupError(payload.error || t('dict.noLocalResult'));
           setCanUseAiLookup(Boolean(payload.canUseAi));
           return;
         }
-        throw new Error(payload.error || 'Lookup failed.');
+        throw new Error(payload.error || t('dict.lookupFailedGeneric'));
       }
       const result = payload as LookupResult;
       setDictResults((prev) => {
@@ -289,7 +296,7 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
       });
     } catch (error) {
       if (currentRequestId !== requestIdRef.current) return;
-      setLookupError(error instanceof Error ? error.message : 'Lookup failed.');
+      setLookupError(error instanceof Error ? error.message : t('dict.lookupFailedGeneric'));
     } finally {
       if (currentRequestId === requestIdRef.current) {
         setIsLookupLoading(false);
@@ -352,10 +359,18 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
   const handleSave = () => {
     if (!onSaveVocab || !lookupResult) return;
 
+    // Use the selected dictionary's language for dictionary lookups;
+    // fall back to the book's language for AI lookups.
+    let entryLanguage = language;
+    if (!isAiMode) {
+      const dict = dictionaries.find((d) => d.id === selectedDictId);
+      if (dict) entryLanguage = dict.language;
+    }
+
     onSaveVocab({
       id: `v_${Date.now()}`,
       word: lookupResult.word,
-      language,
+      language: entryLanguage,
       definition: lookupResult.definition,
       details: lookupResult.details,
       example: lookupResult.example,
@@ -400,12 +415,18 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
       style={{
         top: `${panelTop}px`,
         ...(typeof panelLeft === 'number' ? { left: `${panelLeft}px` } : {}),
+        ...(maxPanelHeight !== undefined ? { maxHeight: `${maxPanelHeight}px`, overflow: 'hidden' } : {}),
       }}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       className={`fixed right-4 ${zIndexClassName} w-[min(24rem,calc(100vw-1.5rem))] max-h-[min(38rem,calc(100vh-7rem))] md:right-6 lg:right-auto lg:w-[22rem] lg:h-[min(40rem,calc(100vh-8rem))] lg:max-h-none`}
     >
-      <div onMouseEnter={onMouseEnter} onMouseLeave={onMouseLeave} className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden backdrop-blur cursor-grab active:cursor-grabbing lg:flex lg:h-full lg:flex-col">
+      <div
+        onMouseEnter={onMouseEnter}
+        onMouseLeave={onMouseLeave}
+        className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden backdrop-blur cursor-grab active:cursor-grabbing lg:flex lg:h-full lg:flex-col"
+        style={maxPanelHeight !== undefined ? { maxHeight: `${maxPanelHeight}px` } : undefined}
+      >
         {/* Header */}
         <div className="border-b border-bg px-5 py-4 bg-bg/60">
           <div className="flex items-center justify-between gap-3">
@@ -427,14 +448,14 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
                       }
                     }}
                     className="flex-1 min-w-0 text-xl font-bold font-serif text-accent bg-transparent border-b border-transparent hover:border-accent/40 focus:border-accent focus:outline-none transition-colors leading-tight pb-0.5"
-                    aria-label="Edit word to look up"
+                    aria-label={t('dict.editWord')}
                   />
                   <button
                     onClick={handleReLookup}
                     disabled={isLookupLoading || !editableWord.trim()}
                     className="flex-shrink-0 w-7 h-7 rounded-full text-text-muted hover:text-accent hover:bg-accent-light disabled:opacity-30 transition-colors flex items-center justify-center"
-                    aria-label="Look up edited word"
-                    title="Look up this word"
+                    aria-label={t('dict.lookUpEdited')}
+                    title={t('dict.lookUpWord')}
                   >
                     <RotateCcw size={13} />
                   </button>
@@ -469,7 +490,7 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
               {canUseAiLookup && (
                 <button
                   onClick={handleAiLookup}
-                  title="AI Lookup"
+                  title={t('dict.aiLookup')}
                   className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${
                     isAiMode
                       ? 'bg-accent text-white shadow-sm'
@@ -485,15 +506,15 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
           {/* Subtitle row */}
           <div className="mt-2 flex items-center gap-2 min-w-0">
             {subtitle ?? (isEditable ? (
-              <p className="min-w-0 text-[10px] font-bold uppercase tracking-[0.16em] text-text-muted">Page {pageNumber}</p>
+              <p className="min-w-0 text-[10px] font-bold uppercase tracking-[0.16em] text-text-muted">{t('translib.page')} {pageNumber}</p>
             ) : null)}
             {isEditable && (
               <button
                 onClick={handleSave}
                 disabled={!lookupResult || isLookupLoading}
                 className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-text-muted transition-colors hover:bg-accent-light hover:text-accent disabled:cursor-not-allowed disabled:opacity-30"
-                aria-label="Save to My Library"
-                title="Save to My Library"
+                aria-label={t('dict.saveToLibrary')}
+                title={t('dict.saveToLibrary')}
               >
                 <BookmarkPlus size={13} />
               </button>
@@ -504,6 +525,7 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
         {/* Body */}
         <div className="px-5 py-5 overflow-y-auto max-h-[min(33rem,calc(100vh-12rem))] lg:min-h-0 lg:flex-1 lg:max-h-none">
           <DictResultBody
+            t={t}
             lookupResult={lookupResult}
             isLoading={isLookupLoading}
             lookupError={lookupError}
@@ -517,7 +539,7 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
                 <div className="relative">
                   <input
                     type="text"
-                    placeholder="Add a personal note..."
+                    placeholder={t('dict.addNote')}
                     className="w-full text-xs px-3 py-2 bg-bg border border-border rounded-xl focus:outline-none focus:ring-1 focus:ring-accent/30 transition-all"
                     value={userNote}
                     onChange={(event) => setUserNote(event.target.value)}

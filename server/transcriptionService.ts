@@ -31,7 +31,7 @@ export interface TranscriptionResult {
   segments: TranscriptionSegment[];
 }
 
-const WHISPER_MODEL_NAME = 'ggml-tiny.bin';
+const WHISPER_MODEL_NAME = 'ggml-small.bin';
 const WHISPER_MODEL_URLS = [
   `https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL_NAME}`,
   `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL_NAME}`,
@@ -133,9 +133,12 @@ async function resolveModelPath(): Promise<string> {
   }
 
   // Auto-download (try mirrors)
-  const defaultPath = path.join(path.dirname(bin), 'models');
-  await mkdir(defaultPath, { recursive: true });
-  const dest = path.join(defaultPath, WHISPER_MODEL_NAME);
+  const rp = getResourcesPath();
+  const modelDir = rp
+    ? path.join(rp, 'whisper-cpp', 'models')
+    : path.join(process.cwd(), 'whisper-cpp', 'models');
+  await mkdir(modelDir, { recursive: true });
+  const dest = path.join(modelDir, WHISPER_MODEL_NAME);
 
   for (const url of WHISPER_MODEL_URLS) {
     try {
@@ -152,7 +155,7 @@ async function resolveModelPath(): Promise<string> {
 
   throw new Error(
     `Failed to download whisper model from all mirrors. ` +
-    `Please download ${WHISPER_MODEL_NAME} manually and place it in ${defaultPath}.`,
+    `Please download ${WHISPER_MODEL_NAME} manually and place it in ${modelDir}.`,
   );
 }
 

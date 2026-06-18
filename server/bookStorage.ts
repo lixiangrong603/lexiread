@@ -25,8 +25,9 @@ export class BookStorageManager {
     return filePath;
   }
 
-  async resolveMultimediaFilePath(bookId: string) {
-    for (const ext of MEDIA_EXTENSIONS) {
+  async resolveMultimediaFilePath(bookId: string, allowedExtensions?: string[]) {
+    const exts = allowedExtensions ?? MEDIA_EXTENSIONS;
+    for (const ext of exts) {
       try {
         const filePath = this.getMultimediaPath(bookId, ext);
         await stat(filePath);
@@ -52,6 +53,10 @@ export class BookStorageManager {
     if (pdfResult.status === 'fulfilled') return pdfPath;
     if (epubResult.status === 'fulfilled') return epubPath;
     return null;
+  }
+
+  async resolveVideoFilePath(bookId: string) {
+    return this.resolveMultimediaFilePath(bookId, VIDEO_EXTENSIONS);
   }
 
   getParsedContentPath(bookId: string) {

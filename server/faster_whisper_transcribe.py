@@ -11,8 +11,8 @@ import os
 import sys
 
 # Force UTF-8 on Windows (Python defaults to system code page like GBK)
-sys.stdout.reconfigure(encoding='utf-8')
-sys.stderr.reconfigure(encoding='utf-8')
+sys.stdout.reconfigure(encoding='utf-8')  # type: ignore[attr-defined]
+sys.stderr.reconfigure(encoding='utf-8')  # type: ignore[attr-defined]
 
 # Use HF mirror for China
 if not os.environ.get("HF_ENDPOINT"):
@@ -49,14 +49,17 @@ def main():
         from av import open as av_open
         container = av_open(args.audio)
         audio_stream = container.streams.audio[0]
-        audio_duration_s = float(audio_stream.duration * audio_stream.time_base) if audio_stream.duration else 0
+        if audio_stream.duration is not None and audio_stream.time_base is not None:
+            audio_duration_s = float(audio_stream.duration * audio_stream.time_base)
+        else:
+            audio_duration_s = 0
         container.close()
     except Exception:
         audio_duration_s = 0
 
     transcribe_kwargs = {
         "language": lang,
-        "word_timestamps": True,
+        "word_timestamps": False,
         "vad_filter": True,
     }
     if args.prompt:

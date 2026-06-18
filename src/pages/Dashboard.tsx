@@ -3,17 +3,20 @@ import { useApp } from '../context/AppContext';
 import { languageBadgeClass, type Book } from '../types';
 import { motion } from 'motion/react';
 import { Plus } from 'lucide-react';
+import { Skeleton } from '../components/ui/Skeleton';
 import { Link } from 'react-router-dom';
 import { PageWrapper } from '../components/layout/PageWrapper';
 import { clsx } from 'clsx';
+import { useLanguage } from '../context/LanguageContext';
 
 function ProgressBar({ book }: { book: Book }) {
+  const { t } = useLanguage();
   const safeTotalPages = Math.max(book.totalPages, 1);
   const progress = Math.round((book.currentPage / safeTotalPages) * 100);
   return (
     <>
       <div className="flex justify-between text-[10px] font-bold text-text-secondary uppercase mb-2">
-        <span>Progress {progress}%</span>
+        <span>{t('dashboard.progress')} {progress}%</span>
       </div>
       <div className="h-2 bg-accent-light rounded-full overflow-hidden">
         <div
@@ -27,6 +30,7 @@ function ProgressBar({ book }: { book: Book }) {
 
 export default function Dashboard() {
   const { getStats, state, reviewStats } = useApp();
+  const { t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'reading' | 'finished'>('reading');
   
   const stats = useMemo(() => getStats(), [state.books, state.vocab]);
@@ -39,9 +43,9 @@ export default function Dashboard() {
   const displayBooks = activeTab === 'reading' ? stats.currentlyReading : finishedBooks;
 
   return (
-    <PageWrapper title="LexiRead" subtitle="Welcome back to your digital library">
+    <PageWrapper title={t('dashboard.title')} subtitle={t('dashboard.subtitle')}>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-12">
-        <button 
+        <button
           onClick={() => setActiveTab(prev => prev === 'finished' ? 'reading' : 'finished')}
           className={clsx(
             "bg-surface p-6 rounded-2xl border shadow-sm flex flex-col items-center justify-center text-center gap-2 transition-all hover:border-accent group",
@@ -49,18 +53,18 @@ export default function Dashboard() {
           )}
         >
           <div className="text-3xl font-serif font-bold text-accent group-hover:scale-110 transition-transform">{stats.totalBooksFinished}</div>
-          <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">Books Finished</div>
-          {activeTab === 'finished' && <div className="text-[9px] font-bold text-accent uppercase tracking-tighter mt-1">Viewing Finished</div>}
+          <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">{t('dashboard.booksFinished')}</div>
+          {activeTab === 'finished' && <div className="text-[9px] font-bold text-accent uppercase tracking-tighter mt-1">{t('dashboard.viewingFinished')}</div>}
         </button>
-        
+
         <Link to="/vocab" className="bg-surface p-6 rounded-2xl border border-border shadow-sm flex flex-col items-center justify-center text-center gap-2 transition-all hover:border-accent hover:bg-accent/[0.02] group">
           <div className="text-3xl font-serif font-bold text-accent group-hover:scale-110 transition-transform">{stats.totalWordsLearned}</div>
-          <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">Vocabulary Accumulation</div>
+          <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">{t('dashboard.vocabularyAccumulation')}</div>
         </Link>
-        
+
         <Link to="/books" className="bg-surface p-6 rounded-2xl border border-border shadow-sm flex flex-col items-center justify-center text-center gap-2 transition-all hover:border-accent hover:bg-accent/[0.02] group">
           <div className="text-3xl font-serif font-bold text-accent group-hover:scale-110 transition-transform">{state.books.length}</div>
-          <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">Total Library Size</div>
+          <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">{t('dashboard.totalLibrarySize')}</div>
         </Link>
 
         {/* Review card */}
@@ -70,23 +74,23 @@ export default function Dashboard() {
           {reviewStats && reviewStats.todayDue > 0 ? (
             <>
               <div className="text-3xl font-serif font-bold text-accent group-hover:scale-110 transition-transform">{reviewStats.todayDue}</div>
-              <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">Words to Review Today</div>
+              <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">{t('dashboard.wordsToReview')}</div>
               <Link to="/review" className="mt-2 bg-accent text-white px-6 py-2 rounded-full text-xs font-bold shadow-sm hover:bg-opacity-90 transition-all">
-                Start Review
+                {t('dashboard.startReview')}
               </Link>
             </>
           ) : reviewStats ? (
             <>
               <div className="text-3xl">✅</div>
-              <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">All Caught Up</div>
+              <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">{t('dashboard.allCaughtUp')}</div>
               {reviewStats.streak > 0 && (
-                <div className="text-xs font-bold text-accent mt-1">🔥 {reviewStats.streak} day streak</div>
+                <div className="text-xs font-bold text-accent mt-1">🔥 {reviewStats.streak} {t('dashboard.dayStreak')}</div>
               )}
             </>
           ) : (
             <>
-              <div className="text-3xl font-serif font-bold text-text-muted">—</div>
-              <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">Review Stats Loading</div>
+              <Skeleton className="w-12 h-8" />
+              <div className="text-text-muted text-[10px] font-bold uppercase tracking-widest">{t('dashboard.reviewStatsLoading')}</div>
             </>
           )}
         </div>
@@ -97,19 +101,19 @@ export default function Dashboard() {
           <h2 className="text-xl font-serif font-bold text-text-primary flex items-center gap-2">
             <span className="text-accent text-2xl group-hover:animate-bounce">
               {activeTab === 'reading' ? '📖' : '🏆'}
-            </span> 
-            {activeTab === 'reading' ? 'Currently Reading' : 'Finished Reading'}
+            </span>
+            {activeTab === 'reading' ? t('dashboard.currentlyReading') : t('dashboard.finishedReading')}
           </h2>
           <div className="flex items-center gap-4">
             {activeTab === 'finished' && (
-              <button 
+              <button
                 onClick={() => setActiveTab('reading')}
                 className="text-text-muted font-bold text-sm hover:text-accent"
               >
-                Back to Reading
+                {t('dashboard.backToReading')}
               </button>
             )}
-            <Link to="/books" className="text-accent font-bold text-sm hover:underline">Manage All</Link>
+            <Link to="/books" className="text-accent font-bold text-sm hover:underline">{t('dashboard.manageAll')}</Link>
           </div>
         </div>
 
@@ -149,9 +153,8 @@ export default function Dashboard() {
                     <div className="mt-2">
                       <ProgressBar book={book} />
                     </div>
-                    <div className="mt-2 flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.14em] text-text-secondary">
-                      <span>{book.sourceType === 'imported' ? 'Interactive' : 'Manual'}</span>
-                      <span className="text-accent">Open</span>
+                    <div className="mt-2 flex items-center justify-end text-[10px] font-semibold uppercase tracking-[0.14em] text-text-secondary">
+                      <span className="text-accent">{t('dashboard.open')}</span>
                     </div>
                   </div>
                 </motion.div>
@@ -163,12 +166,12 @@ export default function Dashboard() {
             <div className="w-16 h-16 bg-bg rounded-full flex items-center justify-center text-text-muted mb-4">
               <Plus size={32} />
             </div>
-            <p className="text-text-secondary mb-6">No books in progress. Ready to start something new?</p>
+            <p className="text-text-secondary mb-6">{t('dashboard.noBooksInProgress')}</p>
             <Link
               to="/books"
               className="bg-accent text-white px-6 py-2.5 rounded-full font-medium shadow-sm hover:bg-opacity-90 transition-all"
             >
-              Add Your First Book
+              {t('dashboard.addFirstBook')}
             </Link>
           </div>
         )}

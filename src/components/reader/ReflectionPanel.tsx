@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { BookmarkPlus, Loader2, X } from 'lucide-react';
+import { useLanguage } from '../../context/LanguageContext';
 import type { ReadingNote } from '../../types';
 
 interface ReflectionPanelProps {
@@ -9,6 +10,7 @@ interface ReflectionPanelProps {
   bookId: string;
   panelTop?: number;
   panelLeft?: number;
+  maxPanelHeight?: number;
   onSave: (note: ReadingNote) => void;
   onClose: () => void;
 }
@@ -19,6 +21,7 @@ export function ReflectionPanel({
   bookId,
   panelTop,
   panelLeft,
+  maxPanelHeight,
   onSave,
   onClose,
 }: ReflectionPanelProps) {
@@ -26,6 +29,7 @@ export function ReflectionPanel({
   const [saved, setSaved] = useState(false);
 
   const [saving, setSaving] = useState(false);
+  const { t } = useLanguage();
 
   const handleSave = async () => {
     const trimmed = reflection.trim();
@@ -74,14 +78,15 @@ export function ReflectionPanel({
       style={{
         top: panelTop !== undefined ? `${panelTop}px` : '6rem',
         left: panelLeft !== undefined ? `${panelLeft}px` : undefined,
-        right: panelLeft === undefined ? '1.5rem' : undefined
+        right: panelLeft === undefined ? '1.5rem' : undefined,
+        ...(maxPanelHeight !== undefined ? { maxHeight: `${maxPanelHeight}px`, overflow: 'hidden' } : {}),
       }}
     >
       <div className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden cursor-grab active:cursor-grabbing">
         <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-bg bg-bg/60">
           <div className="flex-1 min-w-0">
             <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted mb-1">
-              Page {pageNumber} · Reflect
+              {t('reflection.pageReflect', {page: pageNumber})}
             </p>
             <p className="text-sm text-text-primary leading-snug line-clamp-2 italic">
               &ldquo;{displayText}&rdquo;
@@ -98,14 +103,14 @@ export function ReflectionPanel({
         <div className="px-5 py-4">
           {saved ? (
             <div className="py-6 text-center">
-              <p className="text-sm text-accent font-medium">Saved</p>
+              <p className="text-sm text-accent font-medium">{t('reflection.saved')}</p>
             </div>
           ) : (
             <>
               <textarea
                 value={reflection}
                 onChange={(e) => setReflection(e.target.value)}
-                placeholder="Write your thoughts..."
+                placeholder={t('reflection.placeholder')}
                 rows={5}
                 className="w-full rounded-xl border border-border bg-bg px-4 py-3 text-sm text-text-primary placeholder:text-text-muted resize-none focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all"
                 autoFocus
@@ -117,7 +122,7 @@ export function ReflectionPanel({
                   className="bg-accent text-white py-2.5 px-6 rounded-full text-xs font-bold hover:bg-opacity-90 transition-all disabled:opacity-30 flex items-center gap-2"
                 >
                   {saving ? <Loader2 size={13} className="animate-spin" /> : <BookmarkPlus size={13} />}
-                  Save
+                  {t('reflection.save')}
                 </button>
               </div>
             </>

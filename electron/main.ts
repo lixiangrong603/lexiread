@@ -1,3 +1,5 @@
+process.env.NODE_NO_WARNINGS = '1';
+
 import { app, BrowserWindow } from 'electron';
 import { Menu } from 'electron';
 import path from 'path';
@@ -29,20 +31,22 @@ async function createWindow(port: number) {
   await mainWindow.loadURL(url);
 }
 
+let serverCtx: ReturnType<typeof createExpressApp> | null = null;
+
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
 
   const paths = resolveStoragePaths();
-  const { app: expressApp } = createExpressApp(paths);
+  serverCtx = createExpressApp(paths);
 
   if (app.isPackaged) {
-    expressServer = expressApp.listen(0, '127.0.0.1', () => {
+    expressServer = serverCtx.app.listen(0, '127.0.0.1', () => {
       const address = expressServer!.address();
       const port = typeof address === 'object' && address ? address.port : 3000;
       createWindow(port);
     });
   } else {
-    expressServer = expressApp.listen(3010, '127.0.0.1', () => {
+    expressServer = serverCtx.app.listen(3010, '127.0.0.1', () => {
       console.log('Express API server at http://127.0.0.1:3010');
     });
     createWindow(3010);
@@ -52,6 +56,13 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit();
+  }
+});
+
+app.on('before-quit', () => {
+  if (serverCtx) {
+    try { serverCtx.db.close(); } catch { /* ignore shutdown errors */ }
+    serverCtx = null;
   }
 });
 

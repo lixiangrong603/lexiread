@@ -5,6 +5,7 @@ import { BookOpen, ArrowRight } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { Book, ReadingNote } from '../types';
 import { useApp } from '../context/AppContext';
+import { useLanguage } from '../context/LanguageContext';
 
 interface BookWithNotes {
   book: Book;
@@ -14,17 +15,20 @@ interface BookWithNotes {
 
 export default function Notebook() {
   const { state } = useApp();
+  const { t } = useLanguage();
   const [booksWithNotes, setBooksWithNotes] = useState<BookWithNotes[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     async function load() {
       const results: BookWithNotes[] = [];
-      for (const book of state.books) {
+      const fetches = state.books.map(async (book) => {
         try {
           const r = await fetch(`/api/books/${book.id}/notes`);
+          if (!r.ok) return;
           const notes: ReadingNote[] = await r.json();
-          if (Array.isArray(notes) && notes.length > 0) {
+          if (!cancelled && Array.isArray(notes) && notes.length > 0) {
             results.push({
               book,
               noteCount: notes.length,
@@ -34,18 +38,22 @@ export default function Notebook() {
         } catch {
           // skip books with no notes or errors
         }
+      });
+      await Promise.all(fetches);
+      if (!cancelled) {
+        setBooksWithNotes(results);
+        setLoading(false);
       }
-      setBooksWithNotes(results);
-      setLoading(false);
     }
     load();
+    return () => { cancelled = true; };
   }, [state.books]);
 
   if (loading) {
     return (
       <PageWrapper>
         <div className="py-20 text-center">
-          <p className="text-text-muted text-sm">Loading...</p>
+          <p className="text-text-muted text-sm">{t('notebook.loading')}</p>
         </div>
       </PageWrapper>
     );
@@ -54,15 +62,15 @@ export default function Notebook() {
   return (
     <PageWrapper>
       <div className="mb-10">
-        <h1 className="text-4xl font-serif font-bold text-text-primary tracking-tight mb-3">Reading Notebook</h1>
+        <h1 className="text-4xl font-serif font-bold text-text-primary tracking-tight mb-3">{t('notebook.title')}</h1>
       </div>
 
       {booksWithNotes.length === 0 ? (
         <div className="py-20 text-center">
           <BookOpen size={48} className="mx-auto text-text-muted mb-4" />
-          <p className="text-text-secondary font-medium mb-2">No reading notes yet</p>
+          <p className="text-text-secondary font-medium mb-2">{t('notebook.noNotesYet')}</p>
           <p className="text-text-muted text-sm">
-            Open a book, select a passage that moves you, and click "Reflect" to start recording.
+            {t('notebook.openBookPrompt')}
           </p>
         </div>
       ) : (
@@ -91,7 +99,7 @@ export default function Notebook() {
                 </div>
 
                 <div className="flex items-center gap-2 text-xs text-text-muted mb-3">
-                  <span className="bg-bg px-2 py-1 rounded-full font-bold">{noteCount} notes</span>
+                  <span className="bg-bg px-2 py-1 rounded-full font-bold">{noteCount} {t('notebook.notes')}</span>
                 </div>
 
                 {latestNote && (
@@ -101,7 +109,7 @@ export default function Notebook() {
                 )}
 
                 <div className="flex items-center gap-2 text-accent text-xs font-bold group-hover:gap-3 transition-all">
-                  View Notebook <ArrowRight size={14} />
+                  {t('notebook.viewNotebook')} <ArrowRight size={14} />
                 </div>
               </Link>
             </motion.div>

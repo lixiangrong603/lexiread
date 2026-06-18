@@ -1,20 +1,21 @@
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
+import { useLanguage } from '../context/LanguageContext';
 import { PageWrapper } from '../components/layout/PageWrapper';
 import { TextReader } from '../components/reader/TextReader';
 import { DocumentReader } from '../components/reader/DocumentReader';
 import { PdfLayoutReader } from '../components/reader/PdfLayoutReader';
 import { SavedVocabLookupPanel, getLookupPanelPosition } from '../components/reader/SavedVocabLookupPanel';
-import { ArrowLeft, Trash2, Calendar, Pencil, X } from 'lucide-react';
+import { Trash2, Calendar, Pencil, X } from 'lucide-react';
 import { clsx } from 'clsx';
 import { AnimatePresence, motion } from 'motion/react';
 import { languageBadgeClass, languageDisplayName, type Book, type JumpTarget, type TranslatedSentence, type VocabEntry, type ReadingNote } from '../types';
 
 export default function BookDetail() {
   const { id } = useParams();
-  const navigate = useNavigate();
   const { state, dispatch } = useApp();
+  const { t } = useLanguage();
   const book = state.books.find(b => b.id === id);
   const bookVocab = state.vocab.filter(v => v.bookId === id);
   const [bookTranslations, setBookTranslations] = useState<TranslatedSentence[]>([]);
@@ -32,6 +33,12 @@ export default function BookDetail() {
   const pageShellRef = useRef<HTMLDivElement>(null);
   const collectedWordHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const collectedWordClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // ── Inline editing state ──
+  const [editingTranslationId, setEditingTranslationId] = useState<string | null>(null);
+  const [editTransTranslation, setEditTransTranslation] = useState('');
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editNoteReflection, setEditNoteReflection] = useState('');
 
   useEffect(() => {
     if (!id) return;
@@ -86,6 +93,50 @@ export default function BookDetail() {
     }
   }, [bookTranslations]);
 
+  const handleUpdateTranslation = useCallback(async (translationId: string) => {
+    const existing = bookTranslations.find(t => t.id === translationId);
+    if (!existing) return;
+    const updated: TranslatedSentence = {
+      ...existing,
+      translation: editTransTranslation.trim(),
+    };
+    const previous = bookTranslations;
+    setBookTranslations(prev => prev.map(t => t.id === translationId ? updated : t));
+    setEditingTranslationId(null);
+    try {
+      const r = await fetch('/api/translations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated),
+      });
+      if (!r.ok) throw new Error('Update failed');
+    } catch {
+      setBookTranslations(previous);
+    }
+  }, [bookTranslations, editTransTranslation]);
+
+  const handleUpdateNote = useCallback(async (noteId: string) => {
+    const existing = bookNotes.find(n => n.id === noteId);
+    if (!existing) return;
+    const updated: ReadingNote = {
+      ...existing,
+      reflection: editNoteReflection.trim(),
+    };
+    const previous = bookNotes;
+    setBookNotes(prev => prev.map(n => n.id === noteId ? updated : n));
+    setEditingNoteId(null);
+    try {
+      const r = await fetch('/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated),
+      });
+      if (!r.ok) throw new Error('Update failed');
+    } catch {
+      setBookNotes(previous);
+    }
+  }, [bookNotes, editNoteReflection]);
+
   const handleSaveReflection = useCallback(async (note: ReadingNote) => {
     setBookNotes(prev => [note, ...prev]);
   }, []);
@@ -99,6 +150,12 @@ export default function BookDetail() {
       setBookNotes(previous);
     }
   }, [bookNotes]);
+
+  const sidebarTabs = useMemo(() => [
+    ['words', t('book.words')],
+    ['translations', t('book.trans')],
+    ['notes', t('book.notes')],
+  ] as const, [t]);
 
   const canJumpToCollectedWord = book?.sourceType === 'imported';
   const jumpTargetVocab: JumpTarget | null = useMemo(() => {
@@ -171,14 +228,14 @@ export default function BookDetail() {
     }, 220);
   }, [canJumpToCollectedWord]);
 
-  if (!book) return <PageWrapper>Book not found</PageWrapper>;
+  if (!book) return <PageWrapper>{t('book.notFound')}</PageWrapper>;
 
   const saveBookDetails = () => {
     const nextTitle = editTitle.trim();
     const nextAuthor = editAuthor.trim();
 
     if (!nextTitle || !nextAuthor) {
-      setEditError('Title and author are required.');
+      setEditError(t('book.titleAuthorRequired'));
       return;
     }
 
@@ -205,72 +262,50 @@ export default function BookDetail() {
 
   return (
     <PageWrapper>
-      <div ref={pageShellRef} className="relative">
-      <div className="mb-8">
-        <button 
-          onClick={() => navigate('/books')}
-          className="flex items-center gap-2 text-text-secondary hover:text-text-primary transition-all font-medium text-sm p-2 -ml-2 rounded-lg hover:bg-surface"
-        >
-          <ArrowLeft size={18} />
-          Back to Bookshelf
-        </button>
-      </div>
-
-      <div className="flex flex-col md:flex-row gap-10 mb-10 items-start">
-        <div className="w-48 flex-shrink-0">
-          <div 
-            className="aspect-[3/4] w-full rounded-xl shadow-inner flex flex-col items-center justify-end p-6 text-black text-center transform -rotate-1 hover:rotate-0 transition-transform duration-500"
-            style={{ backgroundColor: book.coverColor }}
+      <div ref={pageShellRef} className="relative h-[calc(100vh-6rem)] flex flex-col overflow-hidden">
+      <div className="mb-6 flex-shrink-0">
+        <div className="flex items-center gap-3 flex-wrap">
+          <h1 className="text-2xl font-serif font-bold text-text-primary">{book.title}</h1>
+          <p className="text-lg font-serif italic text-text-secondary">{t('book.byAuthor', { author: book.author })}</p>
+        </div>
+        <div className="flex items-center gap-2.5 mt-2.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              const nextLang = book.language === 'EN' ? 'FR' as const : book.language === 'FR' ? 'ZH' as const : 'EN' as const;
+              dispatch({
+                type: 'UPDATE_BOOK',
+                payload: { ...book, language: nextLang, updatedAt: new Date().toISOString() },
+              });
+            }}
+            className={clsx(
+              "px-2.5 py-0.5 rounded-full text-[10px] font-bold text-white uppercase tracking-widest shadow-sm hover:opacity-80 active:scale-95 transition-all cursor-pointer",
+              languageBadgeClass(book.language)
+            )}
+            title={t('nav.switchLang')}
           >
-             <p className="font-serif text-sm italic opacity-80 mb-1">{book.author}</p>
-             <h1 className="font-serif font-bold text-xl leading-tight">{book.title}</h1>
-          </div>
-        </div>
-        
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-3 mb-6">
-            <button
-              type="button"
-              onClick={() => {
-                const nextLang = book.language === 'EN' ? 'FR' as const : book.language === 'FR' ? 'ZH' as const : 'EN' as const;
-                dispatch({
-                  type: 'UPDATE_BOOK',
-                  payload: { ...book, language: nextLang, updatedAt: new Date().toISOString() },
-                });
-              }}
-              className={clsx(
-                "px-3 py-1 rounded-full text-[10px] font-bold text-white uppercase tracking-widest shadow-sm hover:opacity-80 active:scale-95 transition-all cursor-pointer",
-                languageBadgeClass(book.language)
-              )}
-              title="Click to switch language"
-            >
-              {languageDisplayName(book.language)}
-            </button>
-            <span className="text-text-muted text-[10px] font-bold uppercase tracking-widest flex items-center gap-1.5 bg-surface px-3 py-1 rounded-full border border-border">
-              <Calendar size={12} />
-              Book Added {new Date(book.createdAt).toLocaleDateString()}
-            </span>
-            <button
-              type="button"
-              onClick={openEditDialog}
-              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-[10px] font-bold uppercase tracking-widest text-text-secondary transition-colors hover:text-text-primary hover:bg-bg"
-            >
-              <Pencil size={11} />
-              Edit
-            </button>
-          </div>
-          
-          <h1 className="text-5xl font-serif font-bold text-text-primary tracking-tight mb-4">{book.title}</h1>
-          <p className="text-xl font-serif italic text-text-secondary">by {book.author}</p>
-          <div className="mt-6 flex flex-wrap items-center gap-4 text-xs font-bold uppercase tracking-[0.2em] text-text-muted">
-            <span className="rounded-full bg-surface px-4 py-2 border border-border">{book.sourceType === 'imported' ? 'Interactive Reader' : 'Manual Reader'}</span>
-            <span className="rounded-full bg-surface px-4 py-2 border border-border">{book.currentPage} / {book.totalPages} pages</span>
-          </div>
+            {languageDisplayName(book.language)}
+          </button>
+          <span className="text-text-muted text-[10px] font-bold uppercase tracking-widest flex items-center gap-1 bg-surface px-2.5 py-0.5 rounded-full border border-border">
+            <Calendar size={11} />
+            {new Date(book.createdAt).toLocaleDateString()}
+          </span>
+          <button
+            type="button"
+            onClick={openEditDialog}
+            className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-widest text-text-secondary transition-colors hover:text-text-primary hover:bg-bg"
+          >
+            <Pencil size={10} />
+            {t('book.edit')}
+          </button>
+          <span className="rounded-full bg-surface px-2.5 py-0.5 border border-border text-[10px] font-bold uppercase tracking-[0.14em] text-text-muted">
+            {book.currentPage} / {book.totalPages} {t('book.pages')}
+          </span>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-stretch">
-        <div className="min-w-0 space-y-6">
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-stretch lg:flex-1 lg:min-h-0">
+        <div className="min-w-0 lg:h-full lg:min-h-0">
           {book.sourceType === 'imported' && book.contentType === 'PDF' ? (
             <PdfLayoutReader
               book={book}
@@ -315,14 +350,10 @@ export default function BookDetail() {
           )}
         </div>
 
-        <aside className="space-y-6 lg:self-stretch lg:h-full">
-          <div className="bg-surface border border-border rounded-3xl overflow-hidden flex flex-col max-h-[75vh] lg:max-h-full lg:h-full shadow-sm">
+        <aside className="lg:h-full lg:min-h-0">
+          <div className="bg-surface border border-border rounded-3xl overflow-hidden flex flex-col h-full shadow-sm">
             <div className="flex border-b border-bg">
-              {([
-                ['words', 'Words'],
-                ['translations', 'Trans.'],
-                ['notes', 'Notes'],
-              ] as const).map(([key, label]) => (
+              {sidebarTabs.map(([key, label]) => (
                 <button
                   key={key}
                   onClick={() => setActiveTab(key)}
@@ -339,11 +370,11 @@ export default function BookDetail() {
               ))}
             </div>
 
-            <div className="p-5 flex-1 min-h-0 flex flex-col overflow-y-auto">
+            <div className="p-5 flex-1 min-h-0 overflow-y-auto">
               {activeTab === 'words' ? (
                 <>
                   <div className="flex items-center justify-between gap-3 mb-4">
-                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">Collected Words</h3>
+                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">{t('book.collectedWords')}</h3>
                     <span className="bg-bg text-text-secondary px-2 py-0.5 rounded-full text-[10px] font-bold">{bookVocab.length}</span>
                   </div>
 
@@ -393,7 +424,7 @@ export default function BookDetail() {
                                 dispatch({ type: 'DELETE_VOCAB', payload: v.id });
                               }}
                               className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full text-text-muted opacity-0 transition-all hover:bg-red-500/10 hover:text-red-500 group-hover:opacity-100"
-                              aria-label={`Delete ${v.word}`}
+                              aria-label={t('book.deleteVocab', { word: v.word })}
                             >
                               <Trash2 size={14} />
                             </button>
@@ -402,63 +433,119 @@ export default function BookDetail() {
                       ))}
                     </div>
                   ) : (
-                    <div className="py-12 text-center lg:flex lg:flex-1 lg:items-center lg:justify-center">
-                      <p className="text-xs text-text-muted font-medium">No words collected yet.</p>
+                    <div className="py-12 text-center lg:py-0 lg:min-h-[12rem] lg:flex lg:items-center lg:justify-center">
+                      <p className="text-xs text-text-muted font-medium">{t('book.noWordsYet')}</p>
                     </div>
                   )}
                 </>
               ) : activeTab === 'translations' ? (
                 <>
                   <div className="flex items-center justify-between gap-3 mb-4">
-                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">Translations</h3>
+                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">{t('book.translations')}</h3>
                     <span className="bg-bg text-text-secondary px-2 py-0.5 rounded-full text-[10px] font-bold">{bookTranslations.length}</span>
                   </div>
 
                   {bookTranslations.length > 0 ? (
                     <div className="space-y-3 ">
-                      {bookTranslations.map((t) => (
+                      {bookTranslations.map((trans) => {
+                        const isEditing = editingTranslationId === trans.id;
+                        return (
                         <motion.div
-                          key={t.id}
+                          key={trans.id}
                           initial={{ opacity: 0, x: 10 }}
                           animate={{ opacity: 1, x: 0 }}
-                          onClick={() => {
-                            if (canJumpToCollectedWord) {
-                              setJumpToTranslationId(t.id);
-                            }
-                          }}
+                          onClick={canJumpToCollectedWord ? () => setJumpToTranslationId(trans.id) : undefined}
                           className={clsx(
                             'group rounded-2xl border border-transparent bg-bg px-4 py-3.5 transition-all text-left',
+                            isEditing ? 'border-accent/30' : '',
                             canJumpToCollectedWord ? 'cursor-pointer hover:border-border hover:bg-surface' : ''
                           )}
                         >
                           <div className="flex items-start justify-between gap-3 mb-2">
-                            <span className="text-[10px] font-bold uppercase tracking-widest text-text-muted">Page {t.pageNumber}</span>
-                            <button
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                handleDeleteTranslation(t.id);
-                              }}
-                              className="text-text-muted opacity-0 group-hover:opacity-100 hover:text-red-500 transition-all"
-                            >
-                              <Trash2 size={13} />
-                            </button>
+                            <span className="text-[10px] font-bold uppercase tracking-widest text-text-muted">{t('book.pageLabel', { page: String(trans.pageNumber) })}</span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  if (isEditing) {
+                                    setEditingTranslationId(null);
+                                  } else {
+                                    setEditingTranslationId(trans.id);
+                                    setEditTransTranslation(trans.translation);
+                                  }
+                                }}
+                                className={clsx(
+                                  'text-text-muted transition-all hover:text-accent',
+                                  isEditing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                )}
+                                aria-label={isEditing ? t('book.cancel') : t('book.edit')}
+                              >
+                                <Pencil size={12} />
+                              </button>
+                              <button
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  handleDeleteTranslation(trans.id);
+                                }}
+                                className={clsx(
+                                  'text-text-muted hover:text-red-500 transition-all',
+                                  isEditing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                )}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
                           </div>
-                          <p className="text-sm font-serif leading-relaxed text-text-primary mb-2 line-clamp-3 italic">"{t.text}"</p>
+                          <p className="text-sm font-serif leading-relaxed text-text-primary mb-2 line-clamp-3 italic">"{trans.text}"</p>
                           <div className="h-px bg-border/40 w-full mb-2" />
-                          <p className="text-xs text-accent font-medium leading-relaxed">{t.translation}</p>
+                          <p className="text-xs text-accent font-medium leading-relaxed">{trans.translation}</p>
+                          <AnimatePresence>
+                            {isEditing ? (
+                              <motion.div
+                                initial={{ height: 0, opacity: 0 }}
+                                animate={{ height: 'auto', opacity: 1 }}
+                                exit={{ height: 0, opacity: 0 }}
+                                className="overflow-hidden"
+                              >
+                                <div className="pt-3 mt-3 border-t border-border/40" onClick={(e) => e.stopPropagation()}>
+                                  <textarea
+                                    value={editTransTranslation}
+                                    onChange={(e) => setEditTransTranslation(e.target.value)}
+                                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs resize-none focus:outline-none focus:ring-2 focus:ring-accent/20"
+                                    rows={5}
+                                  />
+                                  <div className="flex items-center gap-2 justify-end mt-2.5">
+                                    <button
+                                      onClick={() => setEditingTranslationId(null)}
+                                      className="rounded-full border border-border bg-bg px-3 py-1 text-[10px] font-bold text-text-secondary hover:bg-surface transition-colors"
+                                    >
+                                      {t('book.cancel')}
+                                    </button>
+                                    <button
+                                      onClick={() => handleUpdateTranslation(trans.id)}
+                                      disabled={!editTransTranslation.trim()}
+                                      className="rounded-full bg-accent px-3 py-1 text-[10px] font-bold text-white hover:bg-accent/90 disabled:opacity-40 transition-colors"
+                                    >
+                                      {t('book.save')}
+                                    </button>
+                                  </div>
+                                </div>
+                              </motion.div>
+                            ) : null}
+                          </AnimatePresence>
                         </motion.div>
-                      ))}
+                      );})}
                     </div>
                   ) : (
-                    <div className="py-12 text-center lg:flex lg:flex-1 lg:items-center lg:justify-center">
-                      <p className="text-xs text-text-muted font-medium">No translations saved yet.</p>
+                    <div className="py-12 text-center lg:py-0 lg:min-h-[12rem] lg:flex lg:items-center lg:justify-center">
+                      <p className="text-xs text-text-muted font-medium">{t('book.noTranslationsYet')}</p>
                     </div>
                   )}
                 </>
               ) : (
                 <>
                   <div className="flex items-center justify-between gap-3 mb-4">
-                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">Notes</h3>
+                    <h3 className="font-serif font-medium text-sm text-text-secondary uppercase tracking-wider">{t('book.notes')}</h3>
                     <span className="bg-bg text-text-secondary px-2 py-0.5 rounded-full text-[10px] font-bold">{bookNotes.length}</span>
                   </div>
 
@@ -468,18 +555,16 @@ export default function BookDetail() {
                         const linkedTranslation = note.translationId
                           ? bookTranslations.find(t => t.id === note.translationId)
                           : undefined;
+                        const isNoteEditing = editingNoteId === note.id;
                         return (
                           <motion.div
                             key={note.id}
                             initial={{ opacity: 0, x: 10 }}
                             animate={{ opacity: 1, x: 0 }}
-                            onClick={() => {
-                              if (canJumpToCollectedWord && note.pageNumber != null) {
-                                setJumpToNoteId(note.id);
-                              }
-                            }}
+                            onClick={canJumpToCollectedWord && note.pageNumber != null ? () => setJumpToNoteId(note.id) : undefined}
                             className={clsx(
                               'group rounded-2xl border border-transparent bg-bg px-4 py-3.5 transition-all text-left',
+                              isNoteEditing ? 'border-accent/30' : '',
                               canJumpToCollectedWord && note.pageNumber != null
                                 ? 'cursor-pointer hover:border-border hover:bg-surface'
                                 : ''
@@ -487,17 +572,40 @@ export default function BookDetail() {
                           >
                             <div className="flex items-start justify-between gap-3 mb-2">
                               <span className="text-[10px] font-bold uppercase tracking-widest text-text-muted">
-                                Page {note.pageNumber ?? '?'}
+                                {t('book.pageLabel', { page: note.pageNumber ?? '?' })}
                               </span>
-                              <button
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  handleDeleteNote(note.id);
-                                }}
-                                className="text-text-muted opacity-0 group-hover:opacity-100 hover:text-red-500 transition-all"
-                              >
-                                <Trash2 size={13} />
-                              </button>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    if (isNoteEditing) {
+                                      setEditingNoteId(null);
+                                    } else {
+                                      setEditingNoteId(note.id);
+                                      setEditNoteReflection(note.reflection);
+                                    }
+                                  }}
+                                  className={clsx(
+                                    'text-text-muted transition-all hover:text-accent',
+                                    isNoteEditing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                  )}
+                                  aria-label={isNoteEditing ? t('book.cancel') : t('book.edit')}
+                                >
+                                  <Pencil size={12} />
+                                </button>
+                                <button
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    handleDeleteNote(note.id);
+                                  }}
+                                  className={clsx(
+                                    'text-text-muted hover:text-red-500 transition-all',
+                                    isNoteEditing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                  )}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
                             </div>
                             {note.quotedText && (
                               expandedNoteIds.has(note.id) ? (
@@ -510,7 +618,7 @@ export default function BookDetail() {
                                     }}
                                     className="text-[10px] text-text-muted hover:text-text-secondary mt-1"
                                   >
-                                    Hide quoted text
+                                    {t('book.hideQuotedText')}
                                   </button>
                                 </div>
                               ) : (
@@ -521,24 +629,58 @@ export default function BookDetail() {
                                   }}
                                   className="text-[10px] text-text-muted hover:text-accent mb-2 font-bold uppercase tracking-wider"
                                 >
-                                  + Show quoted text
+                                  {t('book.showQuotedText')}
                                 </button>
                               )
                             )}
                             <p className="text-xs text-accent font-medium leading-relaxed">💭 {note.reflection}</p>
                             {linkedTranslation && (
                               <details className="mt-2">
-                                <summary className="text-[10px] text-text-muted cursor-pointer hover:text-text-secondary">Translation</summary>
+                                <summary className="text-[10px] text-text-muted cursor-pointer hover:text-text-secondary">{t('book.translation')}</summary>
                                 <p className="text-xs text-text-secondary mt-1 pl-2 border-l-2 border-border leading-relaxed">{linkedTranslation.translation}</p>
                               </details>
                             )}
+                            <AnimatePresence>
+                              {isNoteEditing ? (
+                                <motion.div
+                                  initial={{ height: 0, opacity: 0 }}
+                                  animate={{ height: 'auto', opacity: 1 }}
+                                  exit={{ height: 0, opacity: 0 }}
+                                  className="overflow-hidden"
+                                >
+                                  <div className="pt-3 mt-3 border-t border-border/40" onClick={(e) => e.stopPropagation()}>
+                                    <textarea
+                                      value={editNoteReflection}
+                                      onChange={(e) => setEditNoteReflection(e.target.value)}
+                                      className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs resize-none focus:outline-none focus:ring-2 focus:ring-accent/20"
+                                      rows={5}
+                                    />
+                                    <div className="flex items-center gap-2 justify-end mt-2.5">
+                                      <button
+                                        onClick={() => setEditingNoteId(null)}
+                                        className="rounded-full border border-border bg-bg px-3 py-1 text-[10px] font-bold text-text-secondary hover:bg-surface transition-colors"
+                                      >
+                                        {t('book.cancel')}
+                                      </button>
+                                      <button
+                                        onClick={() => handleUpdateNote(note.id)}
+                                        disabled={!editNoteReflection.trim()}
+                                        className="rounded-full bg-accent px-3 py-1 text-[10px] font-bold text-white hover:bg-accent/90 disabled:opacity-40 transition-colors"
+                                      >
+                                        {t('book.save')}
+                                      </button>
+                                    </div>
+                                  </div>
+                                </motion.div>
+                              ) : null}
+                            </AnimatePresence>
                           </motion.div>
                         );
                       })}
                     </div>
                   ) : (
-                    <div className="py-12 text-center lg:flex lg:flex-1 lg:items-center lg:justify-center">
-                      <p className="text-xs text-text-muted font-medium">No reflections yet.</p>
+                    <div className="py-12 text-center lg:py-0 lg:min-h-[12rem] lg:flex lg:items-center lg:justify-center">
+                      <p className="text-xs text-text-muted font-medium">{t('book.noReflectionsYet')}</p>
                     </div>
                   )}
                 </>
@@ -554,7 +696,7 @@ export default function BookDetail() {
             entry={hoveredCollectedWord.entry}
             language={book.language}
             position={{ top: hoveredCollectedWord.panelTop, left: hoveredCollectedWord.panelLeft }}
-            contextLabel="Collected word"
+            contextLabel={t('book.collectedWord')}
             zIndexClassName="z-[199]"
             onClose={() => setHoveredCollectedWord(null)}
             onMouseEnter={() => {
@@ -586,8 +728,8 @@ export default function BookDetail() {
             >
               <div className="mb-6 flex items-center justify-between gap-4">
                 <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted">Book Details</p>
-                  <h2 className="mt-2 text-2xl font-serif font-medium text-text-primary">Edit title and author</h2>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted">{t('book.bookDetails')}</p>
+                  <h2 className="mt-2 text-2xl font-serif font-medium text-text-primary">{t('book.editTitleAuthor')}</h2>
                 </div>
                 <button
                   type="button"
@@ -601,7 +743,7 @@ export default function BookDetail() {
 
               <div className="space-y-4">
                 <div>
-                  <label className="mb-1.5 ml-1 block text-xs font-bold uppercase tracking-wider text-text-secondary">Book Title</label>
+                  <label className="mb-1.5 ml-1 block text-xs font-bold uppercase tracking-wider text-text-secondary">{t('book.bookTitle')}</label>
                   <input
                     type="text"
                     value={editTitle}
@@ -612,12 +754,12 @@ export default function BookDetail() {
                       }
                     }}
                     className="w-full rounded-xl border border-border bg-bg px-4 py-2.5 font-medium transition-all focus:outline-none focus:ring-2 focus:ring-accent/20"
-                    placeholder="e.g. The Great Gatsby"
+                    placeholder={t('book.titlePlaceholder')}
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1.5 ml-1 block text-xs font-bold uppercase tracking-wider text-text-secondary">Author</label>
+                  <label className="mb-1.5 ml-1 block text-xs font-bold uppercase tracking-wider text-text-secondary">{t('book.author')}</label>
                   <input
                     type="text"
                     value={editAuthor}
@@ -628,7 +770,7 @@ export default function BookDetail() {
                       }
                     }}
                     className="w-full rounded-xl border border-border bg-bg px-4 py-2.5 font-medium transition-all focus:outline-none focus:ring-2 focus:ring-accent/20"
-                    placeholder="e.g. F. Scott Fitzgerald"
+                    placeholder={t('book.authorPlaceholder')}
                   />
                 </div>
 
@@ -643,14 +785,14 @@ export default function BookDetail() {
                   onClick={() => setIsEditDialogOpen(false)}
                   className="rounded-full border border-border bg-bg px-5 py-2.5 text-sm font-semibold text-text-secondary transition-colors hover:bg-surface"
                 >
-                  Cancel
+                  {t('book.cancel')}
                 </button>
                 <button
                   type="button"
                   onClick={saveBookDetails}
                   className="rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent/90"
                 >
-                  Save Changes
+                  {t('book.saveChanges')}
                 </button>
               </div>
             </motion.div>

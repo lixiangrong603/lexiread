@@ -30,7 +30,7 @@ export function sanitizeHighlightTerm(term: string) {
 export const WORD_TOKEN_RE = /[\p{L}\p{N}''-]+/gu;
 
 export function buildSentenceHighlightKey(text: string) {
-  return sanitizeHighlightTerm(text).toLowerCase();
+  return sanitizeHighlightTerm(text).normalize('NFC').toLowerCase();
 }
 
 export function normalizeHighlightTerm(term: string) {

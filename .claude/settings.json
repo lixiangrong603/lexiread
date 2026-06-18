@@ -3,7 +3,16 @@
     "allow": [
       "Bash(node -e ' *)",
       "Bash(node -e \"const { findYtdlpBinary } = require\\('ytdlp-nodejs'\\); console.log\\('binary:', findYtdlpBinary\\(\\)\\);\")",
-      "PowerShell(& \"F:\\\\Dev\\\\lexiread\\\\node_modules\\\\ytdlp-nodejs\\\\bin\\\\yt-dlp.exe\" --impersonate chrome \"https://www.bilibili.com/video/BV1uPQcYDE3g\" -J --no-playlist 2>&1)"
+      "PowerShell(& \"F:\\\\Dev\\\\lexiread\\\\node_modules\\\\ytdlp-nodejs\\\\bin\\\\yt-dlp.exe\" --impersonate chrome \"https://www.bilibili.com/video/BV1uPQcYDE3g\" -J --no-playlist 2>&1)",
+      "PowerShell(node f:\\\\Dev\\\\lexiread\\\\scripts\\\\setup-whisper.cjs)",
+      "PowerShell(npm ls cross-env 2>$null)",
+      "Bash(node -e \"const { DatabaseSync } = require\\('node:sqlite'\\); const { app } = require\\('electron'\\); console.log\\('Node:', process.version\\); try { console.log\\(app.getPath\\('userData'\\)\\); } catch\\(e\\) { console.log\\('electron not avail in this context'\\); }\")",
+      "Bash(Select-Object -First 60)",
+      "Bash(npx yt-dlp *)",
+      "WebFetch(domain:www.youtube.com)",
+      "Bash(Get-ChildItem -Path . -Force)",
+      "Bash(Select-Object Name, Mode)",
+      "Bash(Format-Table -AutoSize)"
     ]
   },
   "enabledPlugins": {}

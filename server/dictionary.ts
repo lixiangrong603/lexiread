@@ -26,8 +26,15 @@ interface DictionaryLookupHit {
   score: number;
 }
 
+const NAVIGATION_TEXT_PATTERN = /^(?:返回顶部|回到顶部|回顶部|TOP|页首|页尾|滚动到顶部|scroll\s*to\s*top|back\s*to\s*top)$/i;
+
 function extractEntryText(html: string) {
-  const text = convert(html, {
+  // Some dictionaries (e.g. 英汉大词典) embed <body> that closes early,
+  // causing html-to-text to ignore content after </body>.
+  const sanitized = html
+    .replace(/<body\b[^>]*>/gi, '')
+    .replace(/<\/body\s*>/gi, '');
+  const text = convert(sanitized, {
     wordwrap: false,
     selectors: [
       { selector: 'script', format: 'skip' },
@@ -65,7 +72,8 @@ function summarizeEntry(entryText: string) {
   }
 
   const candidateLines = rawCandidateLines
-    .filter((line) => !CONJUGATION_NOISE_PATTERN.test(line));
+    .filter((line) => !CONJUGATION_NOISE_PATTERN.test(line))
+    .filter((line) => !NAVIGATION_TEXT_PATTERN.test(line));
 
   const normalizeMeaningLine = (line: string) => line
     .replace(NUMBERED_SENSE_PATTERN, '')
@@ -87,7 +95,8 @@ function summarizeEntry(entryText: string) {
     .filter(Boolean);
 
   const summary = meaningLines.slice(0, 3).join(' ').trim();
-  return summary || candidateLines.slice(0, 4).join(' ');
+  const fallback = candidateLines.slice(0, 4).join(' ');
+  return summary || fallback;
 }
 
 function generateLigatureSearchKeys(word: string): string[] {
@@ -205,6 +214,14 @@ export class DictionaryService {
     private language: 'EN' | 'FR' = 'FR',
     private mddPath?: string
   ) {}
+
+  async warmup(): Promise<void> {
+    try {
+      await this.getMdict();
+    } catch (err) {
+      console.error(`Dictionary warmup failed for ${this.mdxPath}:`, err);
+    }
+  }
 
   async lookup(word: string): Promise<LookupResult | null> {
     const normalizedWord = normalizeFrench(word);
@@ -345,6 +362,7 @@ export class DictionaryService {
       if (!resolvedEntry) return null;
 
       const text = extractEntryText(resolvedEntry.html);
+
       return {
         score: matched.score,
         result: {
@@ -472,6 +490,12 @@ export class DictionaryRegistry {
       }
     }
     return result;
+  }
+
+  async warmup(): Promise<void> {
+    await Promise.all(
+      [...this.services.values()].map(({ service }) => service.warmup())
+    );
   }
 
   async lookup(word: string, dictionaryId: string): Promise<LookupResult | null> {

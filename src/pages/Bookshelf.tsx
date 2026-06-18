@@ -4,12 +4,13 @@ import { PageWrapper } from '../components/layout/PageWrapper';
 import { Plus, X, Search, Upload, Loader2, Trash2, FolderOpen, Pencil, Check, Globe, FileUp, ArrowLeft, BookOpen, ChevronRight, Grid3X3, List } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx } from 'clsx';
-import { languageBadgeClass, type Book } from '../types';
+import { languageBadgeClass, languageDisplayName, type Book } from '../types';
 import { Link } from 'react-router-dom';
+import { useLanguage } from '../context/LanguageContext';
 
 const UNCATEGORIZED_FILTER = '__uncategorized__';
 
-function inferContentType(fileName?: string): 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO' | undefined {
+function inferContentType(fileName?: string): 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO' | 'TEXT' | undefined {
   if (!fileName) return undefined;
   const ext = fileName.toLowerCase().split('.').pop();
   if (!ext) return undefined;
@@ -17,12 +18,13 @@ function inferContentType(fileName?: string): 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO'
   if (ext === 'epub') return 'EPUB';
   if (['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) return 'AUDIO';
   if (['mp4', 'webm', 'mov', 'avi', 'mkv'].includes(ext)) return 'VIDEO';
+  if (['txt', 'md', 'docx'].includes(ext)) return 'TEXT';
   return undefined;
 }
 
 type ViewMode = 'all' | 'collections';
 type FilterLang = 'all' | 'EN' | 'FR' | 'ZH';
-type FilterType = 'all' | 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO';
+type FilterType = 'all' | 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO' | 'TEXT';
 type SortBy = 'recent' | 'oldest' | 'title';
 
 const FILTER_LANGS: { value: FilterLang; label: string }[] = [
@@ -38,6 +40,7 @@ const FILTER_TYPES: { value: FilterType; label: string }[] = [
   { value: 'EPUB', label: 'EPUB' },
   { value: 'AUDIO', label: 'Audio' },
   { value: 'VIDEO', label: 'Video' },
+  { value: 'TEXT', label: 'Text' },
 ];
 
 const SORT_OPTIONS: { value: SortBy; label: string }[] = [
@@ -48,6 +51,7 @@ const SORT_OPTIONS: { value: SortBy; label: string }[] = [
 
 export default function Bookshelf() {
   const { state, dispatch } = useApp();
+  const { t } = useLanguage();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isImporting, setIsImporting] = useState(false);
@@ -78,8 +82,9 @@ export default function Bookshelf() {
     srtFile: null as File | null,
   });
 
-  const [importMode, setImportMode] = useState<'file' | 'media'>('file');
+  const [importMode, setImportMode] = useState<'file' | 'media' | 'web'>('file');
   const [mediaUrl, setMediaUrl] = useState('');
+  const [webUrl, setWebUrl] = useState('');
 
   const collections = useMemo(() => {
     const set = new Set<string>(createdCollectionNames);
@@ -140,21 +145,21 @@ export default function Bookshelf() {
     const uncategorized = state.books.filter(b => !b.collection || !b.collection.trim());
     const groups: { name: string; label: string; books: Book[] }[] = [];
     if (uncategorized.length > 0) {
-      groups.push({ name: UNCATEGORIZED_FILTER, label: 'Uncategorized', books: uncategorized });
+      groups.push({ name: UNCATEGORIZED_FILTER, label: t('bookshelf.uncategorized'), books: uncategorized });
     }
     for (const col of collections) {
       const colBooks = state.books.filter(b => b.collection === col);
       groups.push({ name: col, label: col, books: colBooks });
     }
     return groups;
-  }, [state.books, collections]);
+  }, [state.books, collections, t]);
 
   const handleImportBook = async (e: FormEvent) => {
     e.preventDefault();
 
     if (importMode === 'media') {
       if (!mediaUrl.trim()) {
-        setImportError('Please enter a media URL.');
+        setImportError(t('import.pleaseEnterUrl'));
         return;
       }
 
@@ -176,7 +181,7 @@ export default function Bookshelf() {
         const payload = await response.json();
 
         if (!response.ok) {
-          throw new Error(payload.error || 'Media import failed.');
+          throw new Error(payload.error || t('import.mediaImportFailed'));
         }
 
         const bookWithCollection = importForm.collection.trim()
@@ -189,7 +194,51 @@ export default function Bookshelf() {
         setImportForm({ title: '', author: '', language: 'FR', collection: '', file: null, srtFile: null });
         setMediaUrl('');
       } catch (error) {
-        setImportError(error instanceof Error ? error.message : 'Media import failed.');
+        setImportError(error instanceof Error ? error.message : t('import.mediaImportFailed'));
+      } finally {
+        setIsImporting(false);
+      }
+      return;
+    }
+
+    if (importMode === 'web') {
+      if (!webUrl.trim()) {
+        setImportError(t('import.pleaseEnterUrl'));
+        return;
+      }
+
+      setIsImporting(true);
+      setImportError('');
+
+      try {
+        const response = await fetch('/api/books/import-webpage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: webUrl.trim(),
+            language: importForm.language,
+            title: importForm.title.trim() || undefined,
+            author: importForm.author.trim() || undefined,
+            collection: importForm.collection.trim() || undefined,
+          }),
+        });
+        const payload = await response.json();
+
+        if (!response.ok) {
+          throw new Error(payload.error || t('import.importFailed'));
+        }
+
+        const bookWithCollection = importForm.collection.trim()
+          ? { ...payload.book as Book, collection: importForm.collection.trim() }
+          : (payload.book as Book);
+
+        dispatch({ type: 'ADD_BOOK', payload: bookWithCollection });
+
+        setIsModalOpen(false);
+        setImportForm({ title: '', author: '', language: 'FR', collection: '', file: null, srtFile: null });
+        setWebUrl('');
+      } catch (error) {
+        setImportError(error instanceof Error ? error.message : t('import.importFailed'));
       } finally {
         setIsImporting(false);
       }
@@ -197,7 +246,7 @@ export default function Bookshelf() {
     }
 
     if (!importForm.file) {
-      setImportError('Please choose a supported file first.');
+      setImportError(t('import.pleaseChooseFile'));
       return;
     }
 
@@ -232,7 +281,7 @@ export default function Bookshelf() {
           setIsModalOpen(false);
           setImportForm({ title: '', author: '', language: 'FR', collection: '', file: null, srtFile: null });
         }
-        throw new Error(payload.error || 'Import failed.');
+        throw new Error(payload.error || t('import.importFailed'));
       }
 
       dispatch({ type: 'ADD_BOOK', payload: bookWithCollection });
@@ -262,7 +311,7 @@ export default function Bookshelf() {
       setIsModalOpen(false);
       setImportForm({ title: '', author: '', language: 'FR', collection: '', file: null, srtFile: null });
     } catch (error) {
-      setImportError(error instanceof Error ? error.message : 'Import failed.');
+      setImportError(error instanceof Error ? error.message : t('import.importFailed'));
     } finally {
       setIsImporting(false);
     }
@@ -334,15 +383,15 @@ export default function Bookshelf() {
   const saveCollection = () => {
     const trimmed = collectionName.trim();
     if (!trimmed) {
-      setCollectionError('Collection name cannot be empty.');
+      setCollectionError(t('collection.nameEmpty'));
       return;
     }
     if (!editingCollection && collections.includes(trimmed)) {
-      setCollectionError('A collection with this name already exists.');
+      setCollectionError(t('collection.alreadyExists'));
       return;
     }
     if (editingCollection && editingCollection !== trimmed && collections.includes(trimmed)) {
-      setCollectionError('A collection with this name already exists.');
+      setCollectionError(t('collection.alreadyExists'));
       return;
     }
 
@@ -399,7 +448,7 @@ export default function Bookshelf() {
   };
 
   const collectionLabel = selectedCollection === UNCATEGORIZED_FILTER
-    ? 'Uncategorized'
+    ? t('bookshelf.uncategorized')
     : selectedCollection || '';
 
   // ── Shared filter bar ──
@@ -476,7 +525,7 @@ export default function Bookshelf() {
                 className="w-10 h-14 rounded-lg flex-shrink-0 shadow-sm flex items-end justify-center p-1"
                 style={{ backgroundColor: book.coverColor }}
               >
-                {book.sourceType === 'imported' && book.importStatus === 'processing' ? (
+                {book.sourceType === 'imported' && (book.importStatus === 'processing' || book.importStatus === 'processing_subs') ? (
                   <Loader2 size={10} className="animate-spin text-amber-600" />
                 ) : (
                   <span className="text-[7px] font-bold uppercase text-black/50">{book.contentType || inferContentType(book.sourceFileName)}</span>
@@ -530,7 +579,7 @@ export default function Bookshelf() {
                   setOpenCollectionMenu(openCollectionMenu === book.id ? null : book.id);
                 }}
                 className="w-7 h-7 rounded-full bg-surface border border-border text-text-muted hover:text-accent hover:border-accent flex items-center justify-center transition-all shadow-sm"
-                title="Move to collection"
+                title={t('bookshelf.moveToCollection')}
               >
                 <FolderOpen size={12} />
               </button>
@@ -544,7 +593,7 @@ export default function Bookshelf() {
                     }}
                     className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-text-secondary hover:bg-bg transition-colors"
                   >
-                    No collection
+                    {t('bookshelf.noCollection')}
                   </button>
                   {collections.map((col) => (
                     <button
@@ -574,7 +623,7 @@ export default function Bookshelf() {
                 setBookToDelete(book);
               }}
               className="w-7 h-7 rounded-full bg-surface border border-border text-text-muted hover:text-red-500 hover:border-red-300 flex items-center justify-center transition-all shadow-sm"
-              title="Delete"
+              title={t('bookshelf.delete')}
             >
               <Trash2 size={12} />
             </button>
@@ -585,7 +634,7 @@ export default function Bookshelf() {
   );
 
   return (
-    <PageWrapper title="My Bookshelf" subtitle="Manage your reading list">
+    <PageWrapper title={t('bookshelf.title')} subtitle={t('bookshelf.subtitle')}>
       {/* ── View mode tabs ── */}
       <div className="flex items-center gap-1 p-1 bg-bg rounded-2xl border border-border mb-5 w-fit">
         <button
@@ -598,7 +647,7 @@ export default function Bookshelf() {
           )}
         >
           <List size={15} />
-          All Books
+          {t('bookshelf.allBooks')}
         </button>
         <button
           onClick={() => setViewMode('collections')}
@@ -610,7 +659,7 @@ export default function Bookshelf() {
           )}
         >
           <Grid3X3 size={15} />
-          Collections
+          {t('bookshelf.collections')}
         </button>
       </div>
 
@@ -620,7 +669,7 @@ export default function Bookshelf() {
           <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted" size={18} />
           <input
             type="text"
-            placeholder={viewMode === 'collections' && !selectedCollection ? 'Search collections...' : 'Find a masterpiece...'}
+            placeholder={viewMode === 'collections' && !selectedCollection ? t('bookshelf.searchCollections') : t('bookshelf.findMasterpiece')}
             className="w-full pl-12 pr-4 py-3 bg-surface border border-border rounded-2xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium text-sm shadow-sm"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -631,7 +680,7 @@ export default function Bookshelf() {
           className="bg-accent text-white px-8 py-3 rounded-full font-bold shadow-sm hover:bg-opacity-90 active:scale-95 transition-all flex items-center justify-center gap-2"
         >
           <Plus size={20} />
-          Add to Collection
+          {t('bookshelf.addToCollection')}
         </button>
       </div>
 
@@ -644,8 +693,8 @@ export default function Bookshelf() {
             <div className="py-20 text-center">
               <p className="text-text-muted text-sm font-medium">
                 {state.books.length === 0
-                  ? 'Your bookshelf is empty. Import a book to get started.'
-                  : 'No books match your filters.'}
+                  ? t('bookshelf.empty')
+                  : t('bookshelf.noMatch')}
               </p>
             </div>
           )}
@@ -664,7 +713,7 @@ export default function Bookshelf() {
                   className="flex items-center gap-1.5 text-sm font-medium text-text-muted hover:text-accent transition-colors"
                 >
                   <ArrowLeft size={16} />
-                  Collections
+                  {t('bookshelf.collections')}
                 </button>
                 <span className="text-text-muted/30">|</span>
                 <h2 className="font-serif text-lg font-semibold text-text-primary flex items-center gap-2">
@@ -672,7 +721,7 @@ export default function Bookshelf() {
                   {collectionLabel}
                 </h2>
                 <span className="text-xs text-text-muted bg-bg px-2 py-0.5 rounded-full font-medium">
-                  {filteredBooks.length} {filteredBooks.length === 1 ? 'book' : 'books'}
+                  {filteredBooks.length} {filteredBooks.length === 1 ? t('bookshelf.book') : t('bookshelf.books')}
                 </span>
               </div>
               <FilterBar />
@@ -681,8 +730,8 @@ export default function Bookshelf() {
                 <div className="py-20 text-center">
                   <p className="text-text-muted text-sm font-medium">
                     {searchQuery || filterLang !== 'all' || filterType !== 'all'
-                      ? 'No books match your filters.'
-                      : 'No books in this collection yet.'}
+                      ? t('bookshelf.noMatch')
+                      : t('bookshelf.noBooksInCollection')}
                   </p>
                 </div>
               )}
@@ -734,7 +783,7 @@ export default function Bookshelf() {
                                 {group.label}
                               </h3>
                               <p className="text-[11px] text-text-muted font-medium mt-0.5">
-                                {group.books.length} {group.books.length === 1 ? 'book' : 'books'}
+                                {group.books.length} {group.books.length === 1 ? t('bookshelf.book') : t('bookshelf.books')}
                               </p>
                             </div>
                             <div className="flex items-center gap-1 flex-shrink-0">
@@ -746,7 +795,7 @@ export default function Bookshelf() {
                                       openRenameCollection(group.name);
                                     }}
                                     className="w-6 h-6 rounded-full border border-border text-text-muted hover:text-accent hover:border-accent flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all"
-                                    title="Rename"
+                                    title={t('bookshelf.rename')}
                                   >
                                     <Pencil size={10} />
                                   </button>
@@ -756,7 +805,7 @@ export default function Bookshelf() {
                                       deleteCollection(group.name);
                                     }}
                                     className="w-6 h-6 rounded-full border border-border text-text-muted hover:text-red-500 hover:border-red-300 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all"
-                                    title="Delete"
+                                    title={t('bookshelf.delete')}
                                   >
                                     <X size={10} />
                                   </button>
@@ -780,7 +829,7 @@ export default function Bookshelf() {
                     <div className="w-10 h-10 rounded-full border-2 border-dashed border-border flex items-center justify-center text-text-muted hover:border-accent hover:text-accent transition-all">
                       <Plus size={20} />
                     </div>
-                    <span className="text-xs font-semibold text-text-muted">New Collection</span>
+                    <span className="text-xs font-semibold text-text-muted">{t('bookshelf.newCollection')}</span>
                   </div>
                 </motion.button>
               </div>
@@ -789,8 +838,8 @@ export default function Bookshelf() {
                 <div className="py-20 text-center">
                   <p className="text-text-muted text-sm font-medium">
                     {state.books.length === 0
-                      ? 'Your bookshelf is empty. Import a book to get started.'
-                      : 'No collections match your search.'}
+                      ? t('bookshelf.empty')
+                      : t('bookshelf.noCollectionsMatch')}
                   </p>
                 </div>
               )}
@@ -818,7 +867,7 @@ export default function Bookshelf() {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between mb-6">
-                <h2 className="text-2xl font-serif font-medium">Add New Book</h2>
+                <h2 className="text-2xl font-serif font-medium">{t('import.title')}</h2>
                 <button onClick={() => setIsModalOpen(false)} className="text-text-muted hover:text-text-primary">
                   <X size={24} />
                 </button>
@@ -837,7 +886,7 @@ export default function Bookshelf() {
                     )}
                   >
                     <FileUp size={16} />
-                    Local File
+                    {t('import.localFile')}
                   </button>
                   <button
                     type="button"
@@ -850,20 +899,33 @@ export default function Bookshelf() {
                     )}
                   >
                     <Globe size={16} />
-                    Media URL
+                    {t('import.mediaUrl')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setImportMode('web'); setImportError(''); }}
+                    className={clsx(
+                      'flex-1 flex items-center justify-center gap-2 py-2 rounded-lg text-sm font-bold transition-all',
+                      importMode === 'web'
+                        ? 'bg-accent text-white shadow-sm'
+                        : 'text-text-muted hover:text-text-primary'
+                    )}
+                  >
+                    <BookOpen size={16} />
+                    {t('import.webPage')}
                   </button>
                 </div>
 
                 {importMode === 'file' ? (
                   <>
                     <div>
-                      <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">File</label>
+                      <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">{t('import.file')}</label>
                       <label className="w-full px-4 py-4 bg-bg border border-dashed border-border rounded-xl flex items-center gap-3 text-sm text-text-secondary cursor-pointer hover:border-accent/60 transition-colors">
                         <Upload size={18} className="text-accent" />
-                        <span className="font-medium truncate">{importForm.file ? importForm.file.name : 'Choose a PDF, EPUB, audio or video file'}</span>
+                        <span className="font-medium truncate">{importForm.file ? importForm.file.name : t('import.chooseFile')}</span>
                         <input
                           type="file"
-                          accept=".pdf,.epub,.mp3,.wav,.ogg,.m4a,.flac,.mp4,.webm,.mov"
+                          accept=".pdf,.epub,.txt,.md,.docx,.mp3,.wav,.ogg,.m4a,.flac,.mp4,.webm,.mov"
                           className="hidden"
                           onChange={(event) => {
                             const file = event.target.files?.[0] ?? null;
@@ -874,10 +936,10 @@ export default function Bookshelf() {
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Subtitles / SRT (optional)</label>
+                      <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">{t('import.subtitlesSrt')}</label>
                       <label className="w-full px-4 py-3 bg-bg border border-dashed border-border rounded-xl flex items-center gap-3 text-sm text-text-muted cursor-pointer hover:border-accent/60 transition-colors">
                         <Upload size={16} />
-                        <span className="font-medium truncate text-xs">{importForm.srtFile ? importForm.srtFile.name : 'Attach .srt subtitle file'}</span>
+                        <span className="font-medium truncate text-xs">{importForm.srtFile ? importForm.srtFile.name : t('import.attachSrt')}</span>
                         <input
                           type="file"
                           accept=".srt"
@@ -890,68 +952,83 @@ export default function Bookshelf() {
                       </label>
                     </div>
                   </>
-                ) : (
+                ) : importMode === 'media' ? (
                   <div>
-                    <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Media URL</label>
+                    <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">{t('import.mediaUrlLabel')}</label>
                     <div className="relative">
                       <Globe size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-accent" />
                       <input
                         type="url"
                         className="w-full pl-12 pr-4 py-3 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium text-sm"
-                        placeholder="https://www.youtube.com/watch?v=..."
+                        placeholder={t('import.mediaUrlPlaceholder')}
                         value={mediaUrl}
                         onChange={(e) => { setMediaUrl(e.target.value); setImportError(''); }}
                       />
                     </div>
-                    <p className="text-[10px] text-text-muted mt-1 ml-1">Audio and subtitles will be downloaded automatically.</p>
+                    <p className="text-[10px] text-text-muted mt-1 ml-1">{t('import.autoDownload')}</p>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">{t('import.webUrlLabel')}</label>
+                    <div className="relative">
+                      <Globe size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-accent" />
+                      <input
+                        type="url"
+                        className="w-full pl-12 pr-4 py-3 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium text-sm"
+                        placeholder={t('import.webUrlPlaceholder')}
+                        value={webUrl}
+                        onChange={(e) => { setWebUrl(e.target.value); setImportError(''); }}
+                      />
+                    </div>
+                    <p className="text-[10px] text-text-muted mt-1 ml-1">{t('import.fetchingContent')}</p>
                   </div>
                 )}
 
                 <div>
-                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Title (optional)</label>
+                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">{t('import.titleOptional')}</label>
                   <input
                     type="text"
                     className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
-                    placeholder="Use file metadata if empty"
+                    placeholder={t('import.titlePlaceholder')}
                     value={importForm.title}
                     onChange={(event) => setImportForm((prev) => ({ ...prev, title: event.target.value }))}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Author (optional)</label>
+                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">{t('import.authorOptional')}</label>
                   <input
                     type="text"
                     className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
-                    placeholder="Use file metadata if empty"
+                    placeholder={t('import.authorPlaceholder')}
                     value={importForm.author}
                     onChange={(event) => setImportForm((prev) => ({ ...prev, author: event.target.value }))}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Language</label>
+                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">{t('import.language')}</label>
                   <select
                     className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
                     value={importForm.language}
                     onChange={(event) => setImportForm((prev) => ({ ...prev, language: event.target.value as 'EN' | 'FR' | 'ZH' | 'auto' }))}
                   >
-                    <option value="auto">Auto-detect</option>
-                    <option value="FR">French</option>
-                    <option value="EN">English</option>
-                    <option value="ZH">Chinese</option>
+                    <option value="auto">{t('import.autoDetect')}</option>
+                    <option value="FR">{t('import.french')}</option>
+                    <option value="EN">{t('import.english')}</option>
+                    <option value="ZH">{t('import.chinese')}</option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">Collection (optional)</label>
+                  <label className="block text-xs font-bold text-text-secondary uppercase tracking-wider mb-1.5 ml-1">{t('import.collectionOptional')}</label>
                   <div className="flex items-center gap-2">
                     <select
                       className="flex-1 px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium"
                       value={importForm.collection}
                       onChange={(event) => setImportForm((prev) => ({ ...prev, collection: event.target.value }))}
                     >
-                      <option value="">No collection</option>
+                      <option value="">{t('import.noCollection')}</option>
                       {collections.map((col) => (
                         <option key={col} value={col}>{col}</option>
                       ))}
@@ -960,7 +1037,7 @@ export default function Bookshelf() {
                       type="button"
                       onClick={openCreateCollection}
                       className="w-9 h-9 rounded-full border border-dashed border-border text-text-muted hover:text-accent hover:border-accent flex items-center justify-center transition-all flex-shrink-0"
-                      title="New collection"
+                      title={t('import.newCollection')}
                     >
                       <Plus size={16} />
                     </button>
@@ -976,8 +1053,8 @@ export default function Bookshelf() {
                   disabled={isImporting}
                   className="w-full bg-accent text-white py-3 rounded-xl font-bold shadow-sm hover:bg-opacity-90 transition-all mt-4 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
-                  {isImporting ? <Loader2 size={16} className="animate-spin" /> : (importMode === 'media' ? <Globe size={16} /> : <Upload size={16} />)}
-                  {isImporting ? (importMode === 'media' ? 'Downloading media...' : 'Importing and Parsing...') : (importMode === 'media' ? 'Import Media' : 'Import to Bookshelf')}
+                  {isImporting ? <Loader2 size={16} className="animate-spin" /> : (importMode === 'media' ? <Globe size={16} /> : importMode === 'web' ? <Globe size={16} /> : <Upload size={16} />)}
+                  {isImporting ? (importMode === 'web' ? t('import.fetchingContent') : importMode === 'media' ? t('import.downloading') : t('import.importing')) : (importMode === 'web' ? t('import.importWebPage') : importMode === 'media' ? t('import.importMedia') : t('import.importToBookshelf'))}
                 </button>
               </form>
             </motion.div>
@@ -1009,7 +1086,7 @@ export default function Bookshelf() {
             >
               <div className="mb-5 flex items-center justify-between gap-4">
                 <h2 className="font-serif text-xl font-bold text-text-primary">
-                  {editingCollection ? 'Rename Collection' : 'New Collection'}
+                  {editingCollection ? t('collection.renameCollection') : t('collection.newCollection')}
                 </h2>
                 <button
                   type="button"
@@ -1030,7 +1107,7 @@ export default function Bookshelf() {
                 onChange={(e) => setCollectionName(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') saveCollection(); }}
                 className="w-full px-4 py-2.5 bg-bg border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all font-medium text-sm"
-                placeholder="Collection name"
+                placeholder={t('collection.namePlaceholder')}
                 autoFocus
               />
 
@@ -1048,7 +1125,7 @@ export default function Bookshelf() {
                   }}
                   className="rounded-full border border-border bg-bg px-5 py-2.5 text-sm font-semibold text-text-secondary transition-colors hover:bg-surface"
                 >
-                  Cancel
+                  {t('collection.cancel')}
                 </button>
                 <button
                   type="button"
@@ -1056,7 +1133,7 @@ export default function Bookshelf() {
                   className="rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent/90 inline-flex items-center justify-center gap-1.5"
                 >
                   <Check size={15} />
-                  {editingCollection ? 'Save' : 'Create'}
+                  {editingCollection ? t('collection.save') : t('collection.create')}
                 </button>
               </div>
             </motion.div>
@@ -1089,8 +1166,8 @@ export default function Bookshelf() {
             >
               <div className="mb-5 flex items-start justify-between gap-4">
                 <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-red-500">Permanent Delete</p>
-                  <h2 className="mt-2 font-serif text-2xl font-bold text-text-primary">Delete this book?</h2>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-red-500">{t('delete.permanentDelete')}</p>
+                  <h2 className="mt-2 font-serif text-2xl font-bold text-text-primary">{t('delete.deleteThisBook')}</h2>
                 </div>
                 <button
                   type="button"
@@ -1108,7 +1185,7 @@ export default function Bookshelf() {
 
               <div className="rounded-2xl border border-red-500/20 bg-red-500/10 p-4 text-sm leading-relaxed text-text-secondary">
                 <p className="font-medium text-text-primary">{bookToDelete.title}</p>
-                <p className="mt-2">This will permanently remove the book and all associated words, translations, bookmarks, notes, and imported files.</p>
+                <p className="mt-2">{t('delete.warningMessage')}</p>
               </div>
 
               {deleteError ? (
@@ -1125,7 +1202,7 @@ export default function Bookshelf() {
                   disabled={isDeleting}
                   className="rounded-full border border-border bg-bg px-5 py-2.5 text-sm font-semibold text-text-secondary transition-colors hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  Cancel
+                  {t('delete.cancel')}
                 </button>
                 <button
                   type="button"
@@ -1134,7 +1211,7 @@ export default function Bookshelf() {
                   className="inline-flex items-center justify-center gap-2 rounded-full bg-red-500 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-red-600 disabled:cursor-not-allowed disabled:bg-red-300"
                 >
                   <Trash2 size={15} />
-                  {isDeleting ? 'Deleting...' : 'Delete Everything'}
+                  {isDeleting ? t('delete.deleting') : t('delete.deleteEverything')}
                 </button>
               </div>
             </motion.div>

@@ -23,7 +23,7 @@ async function start() {
   const electronBin = require('electron');
   const electronProcess = spawn(String(electronBin), ['.'], {
     stdio: 'inherit',
-    env: { ...process.env, ELECTRON_DEV: '1' },
+    env: { ...process.env, ELECTRON_DEV: '1', NODE_NO_WARNINGS: '1' },
   });
 
   electronProcess.on('close', () => {

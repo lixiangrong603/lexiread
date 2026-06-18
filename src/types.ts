@@ -5,6 +5,11 @@
 
 export type SupportedLanguage = 'EN' | 'FR' | 'ZH' | 'auto';
 
+export const DEEPSEEK_MODELS = {
+  FLASH: 'deepseek-v4-flash',
+  PRO: 'deepseek-v4-pro',
+};
+
 export const COVER_COLORS = ['#D4A373', '#A3B18A', '#FAEDCD', '#CCD5AE', '#E9EDC9', '#FEFAE0'] as const;
 
 export function pickCoverColor(): string {
@@ -34,11 +39,11 @@ export interface Book {
   status: 'reading' | 'finished' | 'paused';
   coverColor: string;
   sourceType?: 'manual' | 'imported';
-  contentType?: 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO';
+  contentType?: 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO' | 'TEXT';
   collection?: string;
   sourceFileName?: string;
   sourceUrl?: string;
-  importStatus?: 'ready' | 'failed' | 'processing';
+  importStatus?: 'ready' | 'failed' | 'processing' | 'processing_subs';
   importError?: string;
   createdAt: string;
   updatedAt: string;
@@ -86,6 +91,7 @@ export interface ReaderPage {
   pageNumber: number;
   label: string;
   text: string;
+  html?: string;
   startOffset: number;
   endOffset: number;
   words?: WordTimestamp[];
@@ -98,6 +104,10 @@ export interface ReaderTocEntry {
   level: number;
   href?: string;
   pageNumber: number;
+  startMs?: number;
+  endMs?: number;
+  summary?: string;
+  children?: ReaderTocEntry[];
 }
 
 export interface ReaderBookmark {
@@ -113,13 +123,14 @@ export interface ParsedBookContent {
   title: string;
   author: string;
   language: 'EN' | 'FR' | 'ZH' | 'auto';
-  contentType: 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO';
+  contentType: 'PDF' | 'EPUB' | 'AUDIO' | 'VIDEO' | 'TEXT';
   sourceFileName: string;
   pages: ReaderPage[];
   toc?: ReaderTocEntry[];
   bookmarks?: ReaderBookmark[];
   extractedAt: string;
   audioUrl?: string;
+  videoUrl?: string;
   durationMs?: number;
   sourceUrl?: string;
 }
@@ -195,11 +206,74 @@ export interface ReadingNote {
   createdAt: string;
 }
 
+export type CoachPersonality = 'mentor' | 'critical_thinker' | 'scholar' | 'friend';
+
+export interface CoachPersonalityMeta {
+  id: CoachPersonality;
+  label: string;
+  labelEn: string;
+  emoji: string;
+  description: string;
+  descriptionEn: string;
+}
+
+export const COACH_PERSONALITIES: CoachPersonalityMeta[] = [
+  {
+    id: 'mentor',
+    label: '导师',
+    labelEn: 'Mentor',
+    emoji: '🧑‍🏫',
+    description: '耐心引导，苏格拉底式提问',
+    descriptionEn: 'Patient, Socratic questioning, guides discovery',
+  },
+  {
+    id: 'critical_thinker',
+    label: '批判性思维',
+    labelEn: 'Critical Thinker',
+    emoji: '🧐',
+    description: '逻辑严谨，挑战假设，激发思辨',
+    descriptionEn: 'Rigorous logic, challenges assumptions, creative',
+  },
+  {
+    id: 'scholar',
+    label: '学者',
+    labelEn: 'Scholar',
+    emoji: '📚',
+    description: '提供文学与历史背景，旁征博引',
+    descriptionEn: 'Provides literary/historical context',
+  },
+  {
+    id: 'friend',
+    label: '朋友',
+    labelEn: 'Friend',
+    emoji: '☕',
+    description: '轻松随意，分享个人感受',
+    descriptionEn: 'Casual, conversational, shares personal thoughts',
+  },
+];
+
+export function isValidCoachPersonality(p: unknown): p is CoachPersonality {
+  return typeof p === 'string' && (COACH_PERSONALITIES as { id: string }[]).some(c => c.id === p);
+}
+
 export interface AiConversation {
   id: string;
   bookId: string;
+  title?: string;
+  personality: CoachPersonality;
   messages: { role: 'user' | 'assistant'; content: string; timestamp: string }[];
   compiledNote?: string;
+  selectedNoteIds: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CoachPageLookupResult {
+  pages: {
+    pageNumber: number;
+    text: string;
+    fullText: string;
+  }[];
+  totalPagesInBook: number;
+  note: string;
 }

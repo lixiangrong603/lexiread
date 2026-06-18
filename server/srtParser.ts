@@ -1,4 +1,4 @@
-import type { TranscriptionWord } from './transcriptionService';
+import type { TranscriptionSegment, TranscriptionWord } from './transcriptionService';
 
 interface SrtEntry {
   index: number;
@@ -48,16 +48,19 @@ export function parseSrt(content: string): SrtEntry[] {
 export interface SrtResult {
   words: TranscriptionWord[];
   fullText: string;
+  segments: TranscriptionSegment[];
 }
 
 export function srtToTranscriptionWords(srtContent: string): SrtResult {
   const entries = parseSrt(srtContent);
   const words: TranscriptionWord[] = [];
   const fullTextParts: string[] = [];
+  const segments: TranscriptionSegment[] = [];
 
   for (const entry of entries) {
     const text = entry.text;
     fullTextParts.push(text);
+    segments.push({ text, startMs: entry.startMs, endMs: entry.endMs });
 
     const rawTokens = text.match(/[\p{L}\p{N}'-]+/gu);
     const tokens: string[] = rawTokens ?? [];
@@ -79,5 +82,5 @@ export function srtToTranscriptionWords(srtContent: string): SrtResult {
     }
   }
 
-  return { words, fullText: fullTextParts.join('\n') };
+  return { words, fullText: fullTextParts.join('\n'), segments };
 }

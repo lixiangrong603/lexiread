@@ -1,11 +1,40 @@
 import { mkdirSync } from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
-import type { Book, VocabEntry, TranslatedSentence, ReadingNote, AiConversation, ReviewStats, ReviewDueWord, ReviewResult } from '../src/types';
+import type { Book, VocabEntry, TranslatedSentence, ReadingNote, AiConversation, CoachPersonality, ReviewStats, ReviewDueWord, ReviewResult } from '../src/types';
 
 export interface PersistedAppState {
   books: Book[];
   vocab: VocabEntry[];
+}
+
+function isSqliteRetryableErr(err: unknown): boolean {
+  const code = (err as { code?: string })?.code;
+  const errcode = (err as { errcode?: number })?.errcode;
+  // 266 = SQLITE_IOERR, 778 = SQLITE_IOERR_WRITE, 5 = SQLITE_BUSY, 261 = SQLITE_BUSY_RECOVERY, 517 = SQLITE_BUSY_SNAPSHOT
+  return code === 'ERR_SQLITE_ERROR' && [266, 778, 5, 261, 517].includes(errcode as number);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withRetry<T>(fn: () => T, maxRetries = 8): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    try {
+      return fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxRetries - 1 && isSqliteRetryableErr(err)) {
+        // Exponential backoff: 50, 100, 200, 400, 800, 1600, 3200ms
+        await sleep(50 * Math.pow(2, attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 export class AppStateDatabase {
@@ -45,10 +74,12 @@ export class AppStateDatabase {
   private selectNotesByBookStatement;
   private upsertNoteStatement;
   private deleteNoteStatement;
-  private getConversationByBookStatement;
+  private selectConversationsByBookStatement;
+  private selectConversationByIdStatement;
   private upsertConversationStatement;
+  private deleteConversationStatement;
   private deleteNotesByBookStatement;
-  private deleteConversationByBookStatement;
+  private deleteConversationsByBookStatement;
 
   constructor(databasePath: string) {
     mkdirSync(path.dirname(databasePath), { recursive: true });
@@ -56,6 +87,7 @@ export class AppStateDatabase {
 
     this.database.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 5000;
       PRAGMA wal_autocheckpoint = 1000;
       PRAGMA foreign_keys = ON;
@@ -150,14 +182,21 @@ export class AppStateDatabase {
 
       CREATE TABLE IF NOT EXISTS ai_conversations (
         id TEXT PRIMARY KEY,
-        book_id TEXT NOT NULL UNIQUE,
+        book_id TEXT NOT NULL,
+        title TEXT,
+        personality TEXT NOT NULL DEFAULT 'mentor',
         messages TEXT NOT NULL DEFAULT '[]',
         compiled_note TEXT,
+        selected_note_ids TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
       );
     `);
+
+    // Migrate ai_conversations from old schema (with UNIQUE book_id, no personality/title/selected_note_ids)
+    this.migrateConversationsTable();
+    this.database.exec('CREATE INDEX IF NOT EXISTS idx_ai_conversations_book ON ai_conversations(book_id)');
 
     // Safe migration: add new columns if they don't exist yet
     try { this.database.exec('ALTER TABLE vocab_entries ADD COLUMN matched_term TEXT'); } catch { /* already exists */ }
@@ -322,25 +361,82 @@ export class AppStateDatabase {
          reflection = excluded.reflection, translation_id = excluded.translation_id`
     );
     this.deleteNoteStatement = this.database.prepare('DELETE FROM reading_notes WHERE id = ?');
-    this.getConversationByBookStatement = this.database.prepare(
-      'SELECT * FROM ai_conversations WHERE book_id = ?'
+    this.selectConversationsByBookStatement = this.database.prepare(
+      'SELECT * FROM ai_conversations WHERE book_id = ? ORDER BY updated_at DESC'
+    );
+    this.selectConversationByIdStatement = this.database.prepare(
+      'SELECT * FROM ai_conversations WHERE id = ?'
     );
     this.upsertConversationStatement = this.database.prepare(
-      `INSERT INTO ai_conversations (id, book_id, messages, compiled_note, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(book_id) DO UPDATE SET
-         messages = excluded.messages, compiled_note = excluded.compiled_note,
+      `INSERT INTO ai_conversations (id, book_id, title, personality, messages, compiled_note, selected_note_ids, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         title = excluded.title,
+         personality = excluded.personality,
+         messages = excluded.messages,
+         compiled_note = excluded.compiled_note,
+         selected_note_ids = excluded.selected_note_ids,
          updated_at = excluded.updated_at`
+    );
+    this.deleteConversationStatement = this.database.prepare(
+      'DELETE FROM ai_conversations WHERE id = ?'
     );
     this.deleteNotesByBookStatement = this.database.prepare(
       'DELETE FROM reading_notes WHERE book_id = ?'
     );
-    this.deleteConversationByBookStatement = this.database.prepare(
+    this.deleteConversationsByBookStatement = this.database.prepare(
       'DELETE FROM ai_conversations WHERE book_id = ?'
     );
 
-    // Backfill existing vocab entries into review_schedule
-    this.backfillReviewSchedule();
+    // Backfill existing vocab entries into review_schedule (deferred to avoid blocking startup)
+    setImmediate(() => {
+      try {
+        this.backfillReviewSchedule();
+      } catch (err) {
+        console.error('Backfill review schedule failed:', err);
+      }
+    });
+  }
+
+  private migrateConversationsTable(): void {
+    try {
+      // Check if the old schema is still in place (missing personality column)
+      this.database.prepare('SELECT personality FROM ai_conversations LIMIT 0').all();
+      // Column exists, migration already done
+    } catch {
+      // Column missing, run migration
+      try {
+        this.database.exec('BEGIN');
+        // Create new table with updated schema
+        this.database.exec(`
+          CREATE TABLE IF NOT EXISTS ai_conversations_new (
+            id TEXT PRIMARY KEY,
+            book_id TEXT NOT NULL,
+            title TEXT,
+            personality TEXT NOT NULL DEFAULT 'mentor',
+            messages TEXT NOT NULL DEFAULT '[]',
+            compiled_note TEXT,
+            selected_note_ids TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+          )
+        `);
+        // Copy existing data with defaults for new columns
+        this.database.exec(`
+          INSERT INTO ai_conversations_new (id, book_id, title, personality, messages, compiled_note, selected_note_ids, created_at, updated_at)
+          SELECT id, book_id, NULL, 'mentor', messages, compiled_note, '[]', created_at, updated_at
+          FROM ai_conversations
+        `);
+        // Swap tables
+        this.database.exec('DROP TABLE ai_conversations');
+        this.database.exec('ALTER TABLE ai_conversations_new RENAME TO ai_conversations');
+        this.database.exec('COMMIT');
+      } catch (migErr) {
+        try { this.database.exec('ROLLBACK'); } catch { /* ignore */ }
+        console.error('Failed to migrate ai_conversations table:', migErr);
+      }
+    }
   }
 
   // SM-2 algorithm: quality 0=forgot, 3=fuzzy, 5=remembered
@@ -507,17 +603,56 @@ export class AppStateDatabase {
   // ── AI Conversations ──
 
   getConversationForBook(bookId: string): AiConversation | null {
-    const row = this.getConversationByBookStatement.get(bookId) as Record<string, unknown> | undefined;
+    const rows = this.selectConversationsByBookStatement.all(bookId) as Record<string, unknown>[];
+    return rows.length > 0 ? mapConversationRow(rows[0]) : null;
+  }
+
+  getConversationsForBook(bookId: string): AiConversation[] {
+    const rows = this.selectConversationsByBookStatement.all(bookId) as Record<string, unknown>[];
+    return rows.map(mapConversationRow);
+  }
+
+  getConversationById(id: string): AiConversation | null {
+    const row = this.selectConversationByIdStatement.get(id) as Record<string, unknown> | undefined;
     return row ? mapConversationRow(row) : null;
+  }
+
+  createConversation(conversation: AiConversation): void {
+    this.upsertConversationStatement.run(
+      conversation.id, conversation.bookId,
+      conversation.title ?? null,
+      conversation.personality,
+      JSON.stringify(conversation.messages),
+      conversation.compiledNote ?? null,
+      JSON.stringify(conversation.selectedNoteIds),
+      conversation.createdAt, conversation.updatedAt
+    );
   }
 
   upsertConversation(conversation: AiConversation): void {
     this.upsertConversationStatement.run(
       conversation.id, conversation.bookId,
+      conversation.title ?? null,
+      conversation.personality,
       JSON.stringify(conversation.messages),
       conversation.compiledNote ?? null,
+      JSON.stringify(conversation.selectedNoteIds),
       conversation.createdAt, conversation.updatedAt
     );
+  }
+
+  deleteConversation(id: string): void {
+    this.deleteConversationStatement.run(id);
+  }
+
+  updateConversationMeta(id: string, updates: Partial<Pick<AiConversation, 'title' | 'personality' | 'selectedNoteIds'>>): void {
+    const conv = this.getConversationById(id);
+    if (!conv) return;
+    if (updates.title !== undefined) conv.title = updates.title;
+    if (updates.personality !== undefined) conv.personality = updates.personality;
+    if (updates.selectedNoteIds !== undefined) conv.selectedNoteIds = updates.selectedNoteIds;
+    conv.updatedAt = new Date().toISOString();
+    this.upsertConversation(conv);
   }
 
   deleteReviewDataForVocab(vocabId: string): void {
@@ -536,78 +671,96 @@ export class AppStateDatabase {
   }
 
   close(): void {
+    try {
+      this.database.exec('PRAGMA optimize');
+      this.database.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch {
+      // Best-effort cleanup, ignore errors during shutdown
+    }
     this.database.close();
   }
 
-  readPersistedAppState(): PersistedAppState {
+  private readPersistedAppStateSync(): PersistedAppState {
     const books = this.selectBooksStatement.all().map((row) => mapBookRow(row as Record<string, unknown>));
     const vocab = this.selectVocabStatement.all().map((row) => mapVocabRow(row as Record<string, unknown>));
     return { books, vocab };
   }
 
-  replacePersistedAppState(nextState: PersistedAppState): PersistedAppState {
-    this.database.exec('BEGIN IMMEDIATE');
-    try {
-      const existingBookRows = this.database.prepare('SELECT id FROM books').all() as { id: string }[];
-      const existingVocabRows = this.database.prepare('SELECT id FROM vocab_entries').all() as { id: string }[];
-
-      const nextBookIds = new Set(nextState.books.map((book) => book.id));
-      const nextVocabIds = new Set(nextState.vocab.map((entry) => entry.id));
-
-      for (const { id } of existingVocabRows) {
-        if (!nextVocabIds.has(id)) {
-          this.deleteVocabGraph(id);
-        }
-      }
-
-      for (const { id } of existingBookRows) {
-        if (!nextBookIds.has(id)) {
-          this.deleteBookGraph(id);
-        }
-      }
-
-      for (const book of nextState.books) this.upsertBook(book);
-      for (const entry of nextState.vocab) this.upsertVocabEntry(entry);
-      this.database.exec('COMMIT');
-    } catch (error) {
-      try { this.database.exec('ROLLBACK'); } catch { /* already rolled back */ }
-      throw error;
-    }
-    return this.readPersistedAppState();
+  async readPersistedAppState(): Promise<PersistedAppState> {
+    return withRetry(() => this.readPersistedAppStateSync());
   }
 
-  mergePersistedAppState(nextState: PersistedAppState): PersistedAppState {
-    this.database.exec('BEGIN IMMEDIATE');
-    try {
-      for (const book of nextState.books) {
-        const currentRow = this.selectBookByIdStatement.get(book.id) as Record<string, unknown> | undefined;
-        const currentBook = currentRow ? mapBookRow(currentRow) : null;
-        if (!currentBook || isIncomingNewer(currentBook.updatedAt, book.updatedAt)) {
-          this.upsertBook(book);
+  async replacePersistedAppState(nextState: PersistedAppState): Promise<PersistedAppState> {
+    return withRetry(() => {
+      this.database.exec('BEGIN IMMEDIATE');
+      try {
+        const existingBookRows = this.database.prepare('SELECT id FROM books').all() as { id: string }[];
+        const existingVocabRows = this.database.prepare('SELECT id FROM vocab_entries').all() as { id: string }[];
+
+        const nextBookIds = new Set(nextState.books.map((book) => book.id));
+        const nextVocabIds = new Set(nextState.vocab.map((entry) => entry.id));
+
+        for (const { id } of existingVocabRows) {
+          if (!nextVocabIds.has(id)) {
+            this.deleteVocabGraph(id);
+          }
         }
-      }
-      for (const entry of nextState.vocab) {
-        const currentRow = this.selectVocabByIdStatement.get(entry.id) as Record<string, unknown> | undefined;
-        const currentEntry = currentRow ? mapVocabRow(currentRow) : null;
-        if (!currentEntry || isIncomingNewer(currentEntry.savedAt, entry.savedAt)) {
-          this.upsertVocabEntry(entry);
+
+        for (const { id } of existingBookRows) {
+          if (!nextBookIds.has(id)) {
+            this.deleteBookGraph(id);
+          }
         }
+
+        for (const book of nextState.books) this.upsertBook(book);
+        for (const entry of nextState.vocab) this.upsertVocabEntry(entry);
+        this.database.exec('COMMIT');
+      } catch (error) {
+        try { this.database.exec('ROLLBACK'); } catch { /* already rolled back */ }
+        throw error;
       }
-      this.database.exec('COMMIT');
-    } catch (error) {
-      try { this.database.exec('ROLLBACK'); } catch { /* already rolled back */ }
-      throw error;
-    }
-    return this.readPersistedAppState();
+      return this.readPersistedAppStateSync();
+    });
   }
 
-  persistImportedBook(book: Book): void {
-    this.upsertBook(book);
+  async mergePersistedAppState(nextState: PersistedAppState): Promise<PersistedAppState> {
+    return withRetry(() => {
+      this.database.exec('BEGIN IMMEDIATE');
+      try {
+        for (const book of nextState.books) {
+          const currentRow = this.selectBookByIdStatement.get(book.id) as Record<string, unknown> | undefined;
+          const currentBook = currentRow ? mapBookRow(currentRow) : null;
+          if (!currentBook || isIncomingNewer(currentBook.updatedAt, book.updatedAt)) {
+            this.upsertBook(book);
+          }
+        }
+        for (const entry of nextState.vocab) {
+          const currentRow = this.selectVocabByIdStatement.get(entry.id) as Record<string, unknown> | undefined;
+          const currentEntry = currentRow ? mapVocabRow(currentRow) : null;
+          if (!currentEntry || isIncomingNewer(currentEntry.savedAt, entry.savedAt)) {
+            this.upsertVocabEntry(entry);
+          }
+        }
+        this.database.exec('COMMIT');
+      } catch (error) {
+        try { this.database.exec('ROLLBACK'); } catch { /* already rolled back */ }
+        throw error;
+      }
+      return this.readPersistedAppStateSync();
+    });
   }
 
-  getBookById(bookId: string): Book | null {
+  async persistImportedBook(book: Book): Promise<void> {
+    return withRetry(() => { this.upsertBook(book); });
+  }
+
+  getBookByIdSync(bookId: string): Book | null {
     const row = this.selectBookByIdStatement.get(bookId) as Record<string, unknown> | undefined;
     return row ? mapBookRow(row) : null;
+  }
+
+  async getBookById(bookId: string): Promise<Book | null> {
+    return withRetry(() => this.getBookByIdSync(bookId));
   }
 
   getSetting(key: string): string | null {
@@ -665,7 +818,7 @@ export class AppStateDatabase {
     this.deleteVocabByBookStatement.run(bookId);
     this.deleteTranslationsByBookStatement.run(bookId);
     this.deleteNotesByBookStatement.run(bookId);
-    this.deleteConversationByBookStatement.run(bookId);
+    this.deleteConversationsByBookStatement.run(bookId);
     this.deleteBookStatement.run(bookId);
   }
 
@@ -752,11 +905,20 @@ function mapNoteRow(row: Record<string, unknown>): ReadingNote {
 }
 
 function mapConversationRow(row: Record<string, unknown>): AiConversation {
+  const parseJsonArray = (val: unknown): string[] => {
+    if (typeof val === 'string') {
+      try { const parsed = JSON.parse(val); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
+    }
+    return [];
+  };
   return {
     id: String(row.id),
     bookId: String(row.book_id),
+    title: row.title ? String(row.title) : undefined,
+    personality: (row.personality as CoachPersonality) || 'mentor',
     messages: typeof row.messages === 'string' ? JSON.parse(row.messages) : [],
     compiledNote: row.compiled_note ? String(row.compiled_note) : undefined,
+    selectedNoteIds: parseJsonArray(row.selected_note_ids),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -829,4 +991,9 @@ export const getNotesForBook = (bookId: string) => getDefaultDb().getNotesForBoo
 export const upsertNote = (note: ReadingNote) => getDefaultDb().upsertNote(note);
 export const deleteNote = (noteId: string) => getDefaultDb().deleteNote(noteId);
 export const getConversationForBook = (bookId: string) => getDefaultDb().getConversationForBook(bookId);
+export const getConversationsForBook = (bookId: string) => getDefaultDb().getConversationsForBook(bookId);
+export const getConversationById = (id: string) => getDefaultDb().getConversationById(id);
+export const createConversation = (conversation: AiConversation) => getDefaultDb().createConversation(conversation);
 export const upsertConversation = (conversation: AiConversation) => getDefaultDb().upsertConversation(conversation);
+export const deleteConversation = (id: string) => getDefaultDb().deleteConversation(id);
+export const updateConversationMeta = (id: string, updates: Partial<Pick<AiConversation, 'title' | 'personality' | 'selectedNoteIds'>>) => getDefaultDb().updateConversationMeta(id, updates);

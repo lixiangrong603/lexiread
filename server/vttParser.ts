@@ -1,4 +1,4 @@
-import type { TranscriptionWord } from './transcriptionService';
+import type { TranscriptionSegment, TranscriptionWord } from './transcriptionService';
 
 interface VttEntry {
   startMs: number;
@@ -62,6 +62,7 @@ export function parseVtt(content: string): VttEntry[] {
 export interface VttResult {
   words: TranscriptionWord[];
   fullText: string;
+  segments: TranscriptionSegment[];
 }
 
 function findOverlapTail(accumulated: string, incoming: string): number {
@@ -84,6 +85,7 @@ export function vttToTranscriptionWords(vttContent: string): VttResult {
   const entries = parseVtt(vttContent);
 
   const words: TranscriptionWord[] = [];
+  const segments: TranscriptionSegment[] = [];
   let fullText = '';
   let lastEndMs = 0;
 
@@ -98,6 +100,7 @@ export function vttToTranscriptionWords(vttContent: string): VttResult {
 
     // Append non-overlapping portion of the original text (preserving punctuation).
     // Find where the overlap ends in the entry text by locating the (overlapCount)-th token.
+    let segText: string;
     if (overlapCount > 0) {
       let tokenIdx = 0;
       let pos = 0;
@@ -110,9 +113,15 @@ export function vttToTranscriptionWords(vttContent: string): VttResult {
           break;
         }
       }
+      segText = entry.text.slice(pos).trim();
       fullText += entry.text.slice(pos);
     } else {
+      segText = entry.text;
       fullText += (fullText ? ' ' : '') + entry.text;
+    }
+
+    if (segText) {
+      segments.push({ text: segText, startMs: entry.startMs, endMs: entry.endMs });
     }
 
     // Timing for new tokens
@@ -135,5 +144,5 @@ export function vttToTranscriptionWords(vttContent: string): VttResult {
     lastEndMs = entry.endMs;
   }
 
-  return { words, fullText };
+  return { words, fullText, segments };
 }

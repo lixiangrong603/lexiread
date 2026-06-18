@@ -15,6 +15,7 @@ interface SavedVocabLookupPanelProps {
   entry: VocabEntry;
   language: Book['language'];
   position: PanelPosition;
+  maxPanelHeight?: number;
   onClose: () => void;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
@@ -76,6 +77,7 @@ export function SavedVocabLookupPanel({
   entry,
   language,
   position,
+  maxPanelHeight,
   onClose,
   onMouseEnter,
   onMouseLeave,
@@ -104,6 +106,7 @@ export function SavedVocabLookupPanel({
       language={language}
       panelTop={position.top}
       panelLeft={position.left}
+      maxPanelHeight={maxPanelHeight}
       onClose={onClose}
       readOnly
       initialResult={initialResult}

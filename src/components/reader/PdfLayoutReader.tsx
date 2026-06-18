@@ -16,6 +16,7 @@ import { DictionaryPanel } from './DictionaryPanel';
 import { TranslationPanel } from './TranslationPanel';
 import { ReflectionPanel } from './ReflectionPanel';
 import { buildSentenceHighlightKey, buildHighlightMap, buildHighlightRegex, normalizeChar } from './highlightUtils';
+import { useLanguage } from '../../context/LanguageContext';
 
 interface PdfLayoutReaderProps {
   book: Book;
@@ -72,6 +73,16 @@ function findJumpTargetHighlight(container: HTMLElement, entry: JumpTarget) {
 
   if (vocabTarget) {
     return { element: vocabTarget, kind: 'vocab' as const };
+  }
+
+  // Search note-underline elements for reflection/note targets
+  const noteUnderlines = Array.from(container.querySelectorAll<HTMLElement>('.pdf-note-underline, .reflection-inline'));
+  const noteTarget = noteUnderlines.find((node) => {
+    const nodeText = (node.textContent ?? '').trim().toLowerCase();
+    return preferredTerms.some((term) => nodeText.includes(term));
+  });
+  if (noteTarget) {
+    return { element: noteTarget, kind: 'sentence' as const };
   }
 
   const sentenceKey = buildSentenceHighlightKey(entry.word ?? '');
@@ -745,7 +756,7 @@ function PdfInteractiveCanvasPage({
   }, [bookId, highlightMap, pageNumber]);
 
   return (
-    <div className="w-full h-full min-h-[56vh] border-b xl:border-b-0 xl:border-r border-bg bg-[var(--color-reader-canvas)] overflow-auto">
+    <div className="w-full h-full border-b xl:border-b-0 xl:border-r border-bg bg-[var(--color-reader-canvas)] overflow-auto">
       <div className="p-5 md:p-6 flex items-start justify-center">
         <div className="pdf-page-shell" data-page-number={pageNumber} onMouseUp={onMouseUp}>
           <div className="pdf-page-stage" style={{ width: pageSize.width || undefined, height: pageSize.height || undefined }}>
@@ -782,6 +793,7 @@ export function PdfLayoutReader({
   jumpToVocab = null,
   onJumpToVocabHandled,
 }: PdfLayoutReaderProps) {
+  const { t } = useLanguage();
   const [content, setContent] = useState<ParsedBookContent | null>(null);
   const [isLoadingContent, setIsLoadingContent] = useState(true);
   const [contentError, setContentError] = useState('');
@@ -1123,8 +1135,8 @@ export function PdfLayoutReader({
   }
 
   return (
-    <div ref={readerShellRef} className="relative">
-      <div className="bg-surface border-border rounded-3xl overflow-hidden min-h-[620px] flex flex-col shadow-sm border">
+    <div ref={readerShellRef} className="relative lg:h-full">
+      <div className="bg-surface border-border rounded-3xl overflow-hidden min-h-[620px] flex flex-col shadow-sm border lg:h-full">
         <div className="px-6 py-5 border-b border-bg bg-bg/30 flex flex-col gap-5 md:px-8 lg:px-10">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -1148,19 +1160,19 @@ export function PdfLayoutReader({
               value={Math.min(pageNumber, Math.max(totalPages, 1))}
               onChange={(event) => updatePage(Number(event.target.value))}
               className="flex-1 min-w-0 reader-slider"
-              aria-label="PDF reading progress"
+              aria-label={t('pdf.readingProgress')}
             />
             <button
               onClick={toggleBookmarkSidebar}
               className={`w-8 h-8 rounded-full border border-border flex items-center justify-center transition-colors ${isSidebarOpen ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
-              aria-label={isSidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+              aria-label={isSidebarOpen ? t('reader.hideSidebar') : t('reader.showSidebar')}
             >
               {isSidebarOpen ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
             </button>
             <button
               onClick={toggleCurrentPageBookmark}
               className={`w-8 h-8 rounded-full border border-border flex items-center justify-center transition-colors ${activeBookmark ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
-              aria-label={activeBookmark ? 'Remove bookmark' : 'Add bookmark'}
+              aria-label={activeBookmark ? t('reader.removeBookmark') : t('reader.addBookmark')}
             >
               <Bookmark size={13} fill={activeBookmark ? 'currentColor' : 'none'} />
             </button>
@@ -1186,17 +1198,17 @@ export function PdfLayoutReader({
           {isSidebarOpen ? (
             <aside className="w-full lg:w-[18rem] xl:w-[20rem] flex-shrink-0 border-b lg:border-b-0 lg:border-r border-bg bg-[var(--color-reader-sidebar)]">
               <div className="flex items-center justify-between gap-3 px-4 py-4 border-b border-bg/80">
-                <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-text-muted">Bookmarks</p>
+                <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-text-muted">{t('pdf.bookmarks')}</p>
                 <button
                   onClick={() => setIsSidebarOpen(false)}
                   className="hidden lg:flex w-8 h-8 rounded-full border border-border text-text-secondary hover:text-text-primary hover:bg-surface transition-colors items-center justify-center"
-                  aria-label="Hide bookmark sidebar"
+                  aria-label={t('pdf.hideBookmarkSidebar')}
                 >
                   <ChevronLeft size={14} />
                 </button>
               </div>
 
-              <div className="px-2 py-3 max-h-[18rem] overflow-y-auto lg:max-h-none lg:h-full">
+              <div className="px-2 py-3 max-h-[18rem] overflow-y-auto lg:max-h-none lg:h-full lg:overflow-y-auto">
                 {bookmarks.length > 0 ? (
                   <div className="space-y-2">
                     {bookmarks.map((bookmark) => (
@@ -1210,13 +1222,13 @@ export function PdfLayoutReader({
                             className="text-left min-w-0 flex-1"
                           >
                             <p className="text-xs font-semibold text-text-primary">{bookmark.label}</p>
-                            <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted mt-1">Page {bookmark.pageNumber}</p>
-                            <p className="text-xs text-text-secondary mt-2 leading-5">{bookmark.preview || buildBookmarkPreview(bookmark.pageNumber)}</p>
+                            <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted mt-1">{t('pdf.page')} {bookmark.pageNumber}</p>
+                            <p className="text-xs text-text-secondary mt-2 leading-5">{bookmark.preview || t('pdf.jumpBack')}</p>
                           </button>
                           <button
                             onClick={() => removeBookmark(bookmark.pageNumber)}
                             className="w-8 h-8 rounded-full text-text-muted hover:text-red-500 hover:bg-red-500/10 transition-colors flex items-center justify-center"
-                            aria-label={`Remove bookmark for page ${bookmark.pageNumber}`}
+                            aria-label={t('pdf.removeBookmarkFor', { page: bookmark.pageNumber })}
                           >
                             <X size={14} />
                           </button>
@@ -1226,14 +1238,14 @@ export function PdfLayoutReader({
                   </div>
                 ) : (
                   <div className="px-4 py-10 text-center">
-                    <p className="text-xs font-medium text-text-muted">Use the bookmark icon to pin the current PDF page.</p>
+                    <p className="text-xs font-medium text-text-muted">{t('pdf.useBookmarkHint')}</p>
                   </div>
                 )}
               </div>
             </aside>
           ) : null}
 
-          <div className="flex-1 min-h-[56vh] bg-[var(--color-reader-canvas)] grid grid-cols-1">
+          <div className="flex-1 min-h-0 bg-[var(--color-reader-canvas)] grid grid-cols-1">
             <PdfInteractiveCanvasPage
               bookId={book.id}
               pageNumber={pageNumber}

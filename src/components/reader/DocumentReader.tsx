@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Bookmark, ChevronLeft, ChevronRight, Loader2, Play, Pause, X } from 'lucide-react';
-import { Book, JumpTarget, ParsedBookContent, ReaderBookmark, ReaderTocEntry, ReadingNote, TranslatedSentence, VocabEntry, WordTimestamp } from '../../types';
+import { Bookmark, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Loader2, Play, Pause, Video, X } from 'lucide-react';
+import DOMPurify from 'dompurify';
+import { Book, JumpTarget, PageSegment, ParsedBookContent, ReaderBookmark, ReaderTocEntry, ReadingNote, TranslatedSentence, VocabEntry, WordTimestamp } from '../../types';
+import { useLanguage } from '../../context/LanguageContext';
 import { ReaderFloatingControls } from './ReaderFloatingControls';
 import { SavedVocabLookupPanel, getLookupPanelPosition } from './SavedVocabLookupPanel';
 import { DictionaryPanel } from './DictionaryPanel';
 import { TranslationPanel } from './TranslationPanel';
 import { ReflectionPanel } from './ReflectionPanel';
+import { VideoOverlay } from './VideoOverlay';
 import { buildSentenceHighlightKey, buildHighlightMap, buildHighlightRegex } from './highlightUtils';
+import { syncSegmentsToText } from '../../utils/segmentUtils';
+import { applyHtmlHighlights } from '../../utils/domHighlightUtils';
+import { sanitizeSelectedWord, normalizeContent, buildBookmarkPreview, getRenderableParagraphs, escapeHtml, arraysEqual } from '../../utils/readerTokenizers';
 import { useAudioSync } from '../../hooks/useAudioSync';
 import { formatTime } from './AudioPlayerBar';
 
@@ -30,7 +36,7 @@ interface DocumentReaderProps {
 function buildSentenceHighlightMap(savedTranslations: TranslatedSentence[]): Map<string, TranslatedSentence> {
   const map = new Map<string, TranslatedSentence>();
   for (const entry of savedTranslations) {
-    map.set(entry.text.toLowerCase(), entry);
+    map.set(entry.text.normalize('NFC').toLowerCase(), entry);
   }
   return map;
 }
@@ -175,15 +181,30 @@ function findJumpTargetHighlight(container: HTMLElement, entry: JumpTarget) {
     return { element: vocabTarget, kind: 'vocab' as const };
   }
 
+  // Search reflection-inline elements for note targets
+  const reflectionNodes = Array.from(container.querySelectorAll<HTMLElement>('.reflection-inline'));
+  const reflectionTarget = reflectionNodes.find((node) => {
+    const nodeText = (node.textContent ?? '').trim().toLowerCase();
+    return preferredTerms.some((term) => nodeText.includes(term));
+  });
+  if (reflectionTarget) {
+    return { element: reflectionTarget, kind: 'sentence' as const };
+  }
+
   const sentenceKey = buildSentenceHighlightKey(entry.word ?? '');
   if (!sentenceKey) {
     return null;
   }
 
   const sentenceNodes = Array.from(container.querySelectorAll<HTMLElement>('[data-sentence-text]'));
+  console.log('[jumpToSentence] searchKey:', JSON.stringify(sentenceKey), 'nodesInPage:', sentenceNodes.length);
+  if (sentenceNodes.length > 0) {
+    console.log('[jumpToSentence] availableKeys:', sentenceNodes.map(n => JSON.stringify(n.dataset.sentenceText)));
+  }
   const sentenceTarget = sentenceNodes.find((node) => node.dataset.sentenceAnchor === 'true' && node.dataset.sentenceText === sentenceKey)
     ?? sentenceNodes.find((node) => node.dataset.sentenceText === sentenceKey);
 
+  console.log('[jumpToSentence] found:', !!sentenceTarget);
   return sentenceTarget ? { element: sentenceTarget, kind: 'sentence' as const } : null;
 }
 
@@ -196,10 +217,11 @@ function tokenizeParagraphCombined(
   onWordClick: (entry: VocabEntry, rect: DOMRect) => void,
   onSentenceClick: (entry: TranslatedSentence, rect: DOMRect) => void,
 ): React.ReactNode[] {
-  const sentenceParts = sentenceRegex ? text.split(sentenceRegex) : [text];
+  const normalizedText = text.normalize('NFC');
+  const sentenceParts = sentenceRegex ? normalizedText.split(sentenceRegex) : [normalizedText];
   return sentenceParts.flatMap<React.ReactNode>((part, i) => {
     if (!part) return [];
-    const sentenceEntry = sentenceMap.get(part.toLowerCase());
+    const sentenceEntry = sentenceMap.get(part.toLowerCase().normalize('NFC'));
     if (sentenceEntry) {
       return tokenizeSentenceParagraph(
         part,
@@ -227,34 +249,6 @@ interface SelectionState {
   panelLeft?: number;
 }
 
-function sanitizeSelectedWord(selectedText: string) {
-  return selectedText
-    .trim()
-    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-}
-
-function normalizeContent(parsed: ParsedBookContent): ParsedBookContent {
-  return {
-    ...parsed,
-    toc: parsed.toc ?? [],
-    bookmarks: parsed.bookmarks ?? [],
-  };
-}
-
-function buildBookmarkPreview(text: string) {
-  const compact = text.replace(/\s+/g, ' ').trim();
-  if (compact.length <= 120) {
-    return compact;
-  }
-  return `${compact.slice(0, 117).trim()}...`;
-}
-
-function getRenderableParagraphs(text: string) {
-  return text
-    .split(/\n+/)
-    .map((paragraph) => paragraph.replace(/[ \t]+/g, ' ').trim())
-    .filter(Boolean);
-}
 
 interface RenderHighlightContext {
   highlightMap: Map<string, VocabEntry>;
@@ -265,10 +259,7 @@ interface RenderHighlightContext {
   onSentenceClick: (entry: TranslatedSentence, rect: DOMRect) => void;
   noteSegments?: { text: string; notes: ReadingNote[] }[];
   onNoteClick?: (target: HTMLElement) => void;
-}
-
-function arraysEqual(a: ReadingNote[], b: ReadingNote[]) {
-  return a.length === b.length && a.every((n, i) => n.id === b[i]?.id);
+  pageSegments?: PageSegment[];
 }
 
 function renderAudioParagraph(
@@ -281,14 +272,26 @@ function renderAudioParagraph(
 ): { elements: React.ReactNode[]; consumed: number } {
   if (!pageWords || pageWords.length === 0) return { elements: [paragraph], consumed: 0 };
 
-  const { highlightMap, regex, sentenceMap, sentenceRegex, onWordClick: onVocabClick, onSentenceClick, noteSegments, onNoteClick } = highlightCtx;
+  const normParagraph = paragraph.normalize('NFC');
+
+  const { highlightMap, regex, sentenceMap, sentenceRegex, onWordClick: onVocabClick, onSentenceClick, noteSegments, onNoteClick, pageSegments } = highlightCtx;
+
+  const hasSegments = !!(pageSegments && pageSegments.length > 0);
+
+  function findSegmentIdx(ms: number): number {
+    if (!pageSegments) return -1;
+    for (let s = 0; s < pageSegments.length; s++) {
+      if (ms >= pageSegments[s].startMs && ms < pageSegments[s].endMs) return s;
+    }
+    return -1;
+  }
 
   // Pre-compute note character ranges
   const noteRanges: { start: number; end: number; notes: ReadingNote[] }[] = [];
   if (noteSegments && noteSegments.length > 0 && onNoteClick) {
     let searchFrom = 0;
     for (const seg of noteSegments) {
-      const pos = paragraph.indexOf(seg.text, searchFrom);
+      const pos = normParagraph.indexOf(seg.text, searchFrom);
       if (pos >= 0) {
         if (seg.notes.length > 0) {
           noteRanges.push({ start: pos, end: pos + seg.text.length, notes: seg.notes });
@@ -298,8 +301,8 @@ function renderAudioParagraph(
     }
   }
 
-  const sentenceParts = sentenceRegex ? paragraph.split(sentenceRegex) : [paragraph];
-  const groups: { nodes: React.ReactNode[]; notes: ReadingNote[] }[] = [];
+  const sentenceParts = sentenceRegex ? normParagraph.split(sentenceRegex) : [normParagraph];
+  const groups: { nodes: React.ReactNode[]; notes: ReadingNote[]; segIdx: number }[] = [];
   let cursor = 0;
   let paragraphCharPos = 0;
 
@@ -307,8 +310,8 @@ function renderAudioParagraph(
     const sentencePart = sentenceParts[si];
     if (!sentencePart) continue;
 
-    // Find sentence part position in paragraph for note alignment
-    const partStart = paragraph.indexOf(sentencePart, paragraphCharPos);
+    // Find sentence part position in normParagraph for note alignment
+    const partStart = normParagraph.indexOf(sentencePart, paragraphCharPos);
     const partBasePos = partStart >= 0 ? partStart : paragraphCharPos;
 
     const sentenceEntry = sentenceMap.get(sentencePart.toLowerCase()) ?? undefined;
@@ -325,13 +328,13 @@ function renderAudioParagraph(
       const absCharPos = partBasePos + charPos;
 
       if (!/[\p{L}\p{N}'-]+/u.test(token)) {
-        // Determine note state at this position
         const activeNotes = noteRanges
           .filter(r => absCharPos >= r.start && absCharPos < r.end)
           .flatMap(r => r.notes);
         const lastGroup = groups.length > 0 ? groups[groups.length - 1] : null;
         if (!lastGroup || !arraysEqual(lastGroup.notes, activeNotes)) {
-          groups.push({ nodes: [], notes: activeNotes });
+          const segIdx = hasSegments ? (lastGroup?.segIdx ?? -1) : -1;
+          groups.push({ nodes: [], notes: activeNotes, segIdx });
         }
         groups[groups.length - 1].nodes.push(token);
         charPos += token.length;
@@ -347,7 +350,8 @@ function renderAudioParagraph(
           .flatMap(r => r.notes);
         const lastGroup = groups.length > 0 ? groups[groups.length - 1] : null;
         if (!lastGroup || !arraysEqual(lastGroup.notes, activeNotes)) {
-          groups.push({ nodes: [], notes: activeNotes });
+          const segIdx = hasSegments ? (lastGroup?.segIdx ?? -1) : -1;
+          groups.push({ nodes: [], notes: activeNotes, segIdx });
         }
         groups[groups.length - 1].nodes.push(token);
         charPos += token.length;
@@ -379,9 +383,10 @@ function renderAudioParagraph(
       const activeNotes = noteRanges
         .filter(r => absCharPos >= r.start && absCharPos < r.end)
         .flatMap(r => r.notes);
+      const segIdx = hasSegments ? findSegmentIdx(timing.startMs) : -1;
       const lastGroup = groups.length > 0 ? groups[groups.length - 1] : null;
-      if (!lastGroup || !arraysEqual(lastGroup.notes, activeNotes)) {
-        groups.push({ nodes: [], notes: activeNotes });
+      if (!lastGroup || !arraysEqual(lastGroup.notes, activeNotes) || (hasSegments && lastGroup.segIdx !== segIdx)) {
+        groups.push({ nodes: [], notes: activeNotes, segIdx });
       }
       groups[groups.length - 1].nodes.push(
         <span
@@ -407,25 +412,90 @@ function renderAudioParagraph(
     paragraphCharPos = partBasePos + sentencePart.length;
   }
 
-  // Flatten groups into elements, wrapping note groups
+  // Flatten groups into elements, wrapping note groups and segment groups
   const elements: React.ReactNode[] = [];
-  for (const group of groups) {
-    if (group.notes.length > 0 && onNoteClick) {
-      elements.push(
-        <span
-          key={`note_${group.notes.map(n => n.id).join('_')}_${elements.length}`}
-          className="reflection-inline cursor-pointer"
-          onClickCapture={(e) => {
-            e.stopPropagation();
-            onNoteClick(e.currentTarget as HTMLElement);
-          }}
-        >
-          {group.nodes}
-        </span>,
-      );
-    } else {
-      for (const node of group.nodes) {
-        elements.push(node);
+  if (hasSegments && pageSegments) {
+    // Build segment-grouped output
+    let segBuf: React.ReactNode[] = [];
+    let segBufIdx = -1;
+    let segBufHasNotes = false;
+
+    const flushSegBuf = () => {
+      if (segBuf.length === 0) return;
+      if (segBufIdx >= 0 && segBufIdx < pageSegments.length) {
+        const seg = pageSegments[segBufIdx];
+        const segActive = currentTimeMs >= seg.startMs && currentTimeMs < seg.endMs;
+        elements.push(
+          <span
+            key={`seg_${seg.startMs}`}
+            data-segment-start={seg.startMs}
+            data-segment-end={seg.endMs}
+            className={`sentence-timed${segActive ? ' sentence-active' : ''}${segBufHasNotes ? ' reflection-inline cursor-pointer' : ''}`}
+            onClick={segBufHasNotes ? ((e) => {
+              e.stopPropagation();
+              onNoteClick?.(e.currentTarget as HTMLElement);
+            }) : undefined}
+          >
+            {segBuf}
+          </span>,
+        );
+      } else {
+        elements.push(...segBuf);
+      }
+      segBuf = [];
+      segBufIdx = -1;
+      segBufHasNotes = false;
+    };
+
+    for (const group of groups) {
+      if (group.segIdx !== segBufIdx && segBuf.length > 0) {
+        flushSegBuf();
+      }
+      segBufIdx = group.segIdx;
+
+      if (group.notes.length > 0 && onNoteClick) {
+        segBufHasNotes = true;
+        segBuf.push(
+          <span
+            key={`note_${group.notes.map(n => n.id).join('_')}_${elements.length}_${segBuf.length}`}
+            className="reflection-inline cursor-pointer"
+            onClickCapture={(e) => {
+              console.log('[audio note span] onClickCapture fired, target:', (e.target as HTMLElement).tagName, 'currentTarget class:', (e.currentTarget as HTMLElement).className);
+              e.stopPropagation();
+              onNoteClick(e.currentTarget as HTMLElement);
+            }}
+          >
+            {group.nodes}
+          </span>,
+        );
+      } else {
+        for (const node of group.nodes) {
+          segBuf.push(node);
+        }
+      }
+    }
+    flushSegBuf();
+  } else {
+    // No segments — original flatten logic
+    for (const group of groups) {
+      if (group.notes.length > 0 && onNoteClick) {
+        elements.push(
+          <span
+            key={`note_${group.notes.map(n => n.id).join('_')}_${elements.length}`}
+            className="reflection-inline cursor-pointer"
+            onClickCapture={(e) => {
+              console.log('[audio note span] onClickCapture fired, target:', (e.target as HTMLElement).tagName, 'currentTarget class:', (e.currentTarget as HTMLElement).className);
+              e.stopPropagation();
+              onNoteClick(e.currentTarget as HTMLElement);
+            }}
+          >
+            {group.nodes}
+          </span>,
+        );
+      } else {
+        for (const node of group.nodes) {
+          elements.push(node);
+        }
       }
     }
   }
@@ -433,7 +503,122 @@ function renderAudioParagraph(
   return { elements, consumed: cursor };
 }
 
+interface TocTreeItemProps {
+  entry: ReaderTocEntry;
+  depth: number;
+  isActive: boolean;
+  isExpanded: boolean;
+  hasChildren: boolean;
+  isAudioBook: boolean;
+  expandedIds: Set<string>;
+  onToggle: (id: string) => void;
+  onSelect: (entry: ReaderTocEntry) => void;
+}
+
+function TocTreeItem({ entry, depth, isActive, isExpanded, hasChildren, isAudioBook, expandedIds, onToggle, onSelect }: TocTreeItemProps) {
+  const { t } = useLanguage();
+  const indentPx = depth * 16;
+
+  return (
+    <div>
+      <button
+        onClick={() => onSelect(entry)}
+        className={`w-full text-left rounded-2xl px-3 py-2.5 transition-colors flex items-start gap-1.5 ${
+          isActive
+            ? 'bg-accent text-white shadow-sm'
+            : 'text-text-secondary hover:bg-surface hover:text-text-primary'
+        }`}
+        style={{ paddingLeft: `${indentPx + 12}px` }}
+      >
+        {hasChildren && (
+          <span
+            className="flex-shrink-0 mt-0.5"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggle(entry.id);
+            }}
+          >
+            {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          </span>
+        )}
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold leading-relaxed truncate">{entry.label}</p>
+          {isAudioBook && entry.startMs != null ? (
+            <p className={`text-[10px] mt-1 ${isActive ? 'text-white/75' : 'text-text-muted'}`}>
+              {formatTime(entry.startMs)}
+            </p>
+          ) : (
+            <p className={`text-[10px] mt-1 ${isActive ? 'text-white/75' : 'text-text-muted'}`}>
+              {t('translib.page')} {entry.pageNumber}
+            </p>
+          )}
+        </div>
+      </button>
+      {entry.summary && (
+        <p
+          className="text-[10px] text-text-muted leading-relaxed mt-0.5 mx-3 truncate"
+          style={{ paddingLeft: `${indentPx + (hasChildren ? 36 : 24)}px` }}
+          title={entry.summary}
+        >
+          {entry.summary}
+        </p>
+      )}
+      {hasChildren && isExpanded && entry.children && (
+        <motion.div
+          initial={{ height: 0, opacity: 0 }}
+          animate={{ height: 'auto', opacity: 1 }}
+          exit={{ height: 0, opacity: 0 }}
+          transition={{ duration: 0.2 }}
+          className="overflow-hidden"
+        >
+          <TocTree
+            entries={entry.children}
+            depth={depth + 1}
+            expandedIds={expandedIds}
+            activeEntryId={isActive ? entry.id : ''}
+            onToggle={onToggle}
+            onSelect={onSelect}
+            isAudioBook={isAudioBook}
+          />
+        </motion.div>
+      )}
+    </div>
+  );
+}
+
+interface TocTreeProps {
+  entries: ReaderTocEntry[];
+  depth: number;
+  expandedIds: Set<string>;
+  activeEntryId: string;
+  onToggle: (id: string) => void;
+  onSelect: (entry: ReaderTocEntry) => void;
+  isAudioBook: boolean;
+}
+
+function TocTree({ entries, depth, activeEntryId, expandedIds, onToggle, onSelect, isAudioBook }: TocTreeProps) {
+  return (
+    <div className="space-y-1">
+      {entries.map((entry) => (
+        <TocTreeItem
+          key={entry.id}
+          entry={entry}
+          depth={depth}
+          isActive={entry.id === activeEntryId}
+          isExpanded={expandedIds.has(entry.id)}
+          hasChildren={(entry.children?.length ?? 0) > 0}
+          isAudioBook={isAudioBook}
+          expandedIds={expandedIds}
+          onToggle={onToggle}
+          onSelect={onSelect}
+        />
+      ))}
+    </div>
+  );
+}
+
 export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes = [], onSaveVocab, onSaveTranslation, onUpdateBook, onSaveReflection, jumpToVocab = null, onJumpToVocabHandled }: DocumentReaderProps) {
+  const { t } = useLanguage();
   const [content, setContent] = useState<ParsedBookContent | null>(null);
   const [isLoadingContent, setIsLoadingContent] = useState(true);
   const [contentError, setContentError] = useState('');
@@ -441,6 +626,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   const [pageIndex, setPageIndex] = useState(Math.max((book.currentPage || 1) - 1, 0));
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<'toc' | 'bookmarks'>('toc');
+  const [fontSizeLevel, setFontSizeLevel] = useState(0);
   const [bookmarkSyncError, setBookmarkSyncError] = useState('');
   const [vocabClick, setVocabClick] = useState<{ entry: VocabEntry; panelTop: number; panelLeft?: number } | null>(null);
   const [sentenceClick, setSentenceClick] = useState<{ entry: TranslatedSentence; top: number; left?: number } | null>(null);
@@ -450,10 +636,19 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   const [retryCount, setRetryCount] = useState(0);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
-  const [editTexts, setEditTexts] = useState<Record<number, string>>({});
+  const [editSession, setEditSession] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
+  const editArticleRef = useRef<HTMLElement>(null);
+  const editInitialTextRef = useRef('');
+  const editInitialHtmlRef = useRef('');
+  const [saveError, setSaveError] = useState('');
   const [isImportingSrt, setIsImportingSrt] = useState(false);
   const [showRetranscribeConfirm, setShowRetranscribeConfirm] = useState(false);
+  const [showChapterAnalyzeConfirm, setShowChapterAnalyzeConfirm] = useState(false);
+  const [showVideo, setShowVideo] = useState(false);
+  const [videoTimeMs, setVideoTimeMs] = useState(0);
+  const [videoIsPlaying, setVideoIsPlaying] = useState(false);
+  const videoElementRef = useRef<HTMLVideoElement | null>(null);
   const [transcribeAction, setTranscribeAction] = useState<'start' | 'retry'>('start');
   const [retranscribeLang, setRetranscribeLang] = useState<'EN' | 'FR' | 'ZH' | 'auto'>(
     book.language === 'EN' || book.language === 'FR' || book.language === 'ZH' || book.language === 'auto' ? book.language : 'auto',
@@ -464,12 +659,31 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   const bookImportStatus = book.importStatus;
   const articleRef = useRef<HTMLElement>(null);
   const readerShellRef = useRef<HTMLDivElement>(null);
+  const readerCardRef = useRef<HTMLDivElement>(null);
   const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isAnalyzingChapters, setIsAnalyzingChapters] = useState(false);
+  const [chapterAnalysisError, setChapterAnalysisError] = useState('');
+  const [expandedChapterIds, setExpandedChapterIds] = useState<Set<string>>(new Set());
 
   const isAudioBook = book.contentType === 'AUDIO' || book.contentType === 'VIDEO';
   const audioUrl = content?.audioUrl ?? null;
+  const videoUrl = content?.videoUrl ?? null;
+
+  const readerFontSize = 1.45 + fontSizeLevel * 0.15;
+  const readerLineHeight = 2.05 + fontSizeLevel * 0.1;
 
   const audioSync = useAudioSync(isAudioBook && audioUrl ? audioUrl : '');
+
+  // Prevent audio element from playing while video overlay is open
+  useEffect(() => {
+    if (!showVideo) return;
+    const a = audioSync.audioRef.current;
+    if (!a) return;
+    const blockPlay = () => { if (!a.paused) a.pause(); };
+    a.addEventListener('play', blockPlay);
+    if (!a.paused) a.pause();
+    return () => a.removeEventListener('play', blockPlay);
+  }, [showVideo, audioSync.audioRef]);
 
   useEffect(() => {
     if (!isAudioBook) return;
@@ -520,8 +734,18 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
               return;
             }
 
-            // processing status: check if there's a running transcription on the server
-            if (importStatus === 'processing') {
+            // processing / processing_subs status: keep waiting while the import is still working
+            if (importStatus === 'processing' || importStatus === 'processing_subs') {
+              // For processing_subs, subtitle/parsing is fast — just keep polling
+              if (importStatus === 'processing_subs') {
+                setContent(normalized);
+                setIsLoadingContent(false);
+                pollCount = 0;
+                pollTimer = setTimeout(loadContent, 2000);
+                return;
+              }
+
+              // processing status: check if there's a running transcription on the server
               try {
                 const tsRes = await fetch(`/api/books/${book.id}/transcription-status`);
                 const tsData = await tsRes.json() as { active: boolean; progress: { wordCount: number; estimatedProgress: number } | null; done: boolean };
@@ -635,7 +859,6 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
 
   useEffect(() => {
     setIsEditing(false);
-    setEditTexts({});
   }, [pageIndex]);
 
   useEffect(() => {
@@ -678,15 +901,16 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     const map = new Map<number, { text: string; notes: ReadingNote[] }[]>();
     for (let idx = 0; idx < renderedParagraphs.length; idx++) {
       const paragraph = renderedParagraphs[idx];
-      const paraNotes = pageNotes.filter(n => n.quotedText && paragraph.includes(n.quotedText));
+      const normParagraph = paragraph.normalize('NFC');
+      const paraNotes = pageNotes.filter(n => n.quotedText && normParagraph.includes(n.quotedText.normalize('NFC')));
       if (paraNotes.length === 0) continue;
       const boundaries = new Set<number>([0, paragraph.length]);
       const noteSpans: { start: number; end: number; notes: ReadingNote[] }[] = [];
       for (const n of paraNotes) {
-        const qt = n.quotedText!;
+        const qt = n.quotedText!.normalize('NFC');
         let searchFrom = 0;
         while (true) {
-          const found = paragraph.indexOf(qt, searchFrom);
+          const found = normParagraph.indexOf(qt, searchFrom);
           if (found === -1) break;
           boundaries.add(found);
           boundaries.add(found + qt.length);
@@ -710,25 +934,77 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     return map;
   }, [pageNotes, renderedParagraphs]);
 
+  const editInitialHtml = useMemo(() => {
+    if (editInitialHtmlRef.current) return editInitialHtmlRef.current;
+    if (!editInitialTextRef.current) return '';
+    return getRenderableParagraphs(editInitialTextRef.current)
+      .map((p) => `<p class="mb-8 last:mb-0">${escapeHtml(p)}</p>`)
+      .join('\n');
+  }, [editSession]);
+
   const canToggleSidebar = tocEntries.length > 0 || bookmarks.length > 0 || sidebarTab === 'bookmarks';
   const shouldShowSidebar = isSidebarOpen && (tocEntries.length > 0 || bookmarks.length > 0 || sidebarTab === 'bookmarks');
 
-  const currentTocEntry = useMemo<ReaderTocEntry | null>(() => {
-    if (!activePage || tocEntries.length === 0) {
+  const tocHasTimeData = tocEntries.some(e => e.startMs != null);
+
+  // Time-based TOC entry (audio books only — depends on audioSync.currentTimeMs)
+  const currentTocEntryTime = useMemo<ReaderTocEntry | null>(() => {
+    if (!activePage || tocEntries.length === 0 || !isAudioBook || !tocHasTimeData) return null;
+
+    const findInTree = (entries: ReaderTocEntry[]): ReaderTocEntry | null => {
+      for (const entry of entries) {
+        if (entry.children && entry.children.length > 0) {
+          const childMatch = findInTree(entry.children);
+          if (childMatch) return childMatch;
+        }
+        if (entry.startMs != null && entry.endMs != null &&
+            audioSync.currentTimeMs >= entry.startMs && audioSync.currentTimeMs < entry.endMs) {
+          return entry;
+        }
+      }
       return null;
-    }
+    };
+    const timeMatch = findInTree(tocEntries);
+    if (timeMatch) return timeMatch;
+
+    const findLastBefore = (entries: ReaderTocEntry[]): ReaderTocEntry | null => {
+      let best: ReaderTocEntry | null = null;
+      for (const entry of entries) {
+        if (entry.children && entry.children.length > 0) {
+          const childBest = findLastBefore(entry.children);
+          if (childBest && (!best || (childBest.startMs ?? 0) > (best.startMs ?? 0))) {
+            best = childBest;
+          }
+        }
+        if (entry.startMs != null && entry.startMs <= audioSync.currentTimeMs) {
+          if (!best || (entry.startMs ?? 0) > (best.startMs ?? 0)) {
+            best = entry;
+          }
+        }
+      }
+      return best;
+    };
+    return findLastBefore(tocEntries);
+  }, [activePage, tocEntries, isAudioBook, tocHasTimeData, audioSync.currentTimeMs]);
+
+  // Page-based TOC entry (EPUB/PDF — does NOT depend on audio time)
+  const currentTocEntryPage = useMemo<ReaderTocEntry | null>(() => {
+    if (!activePage || tocEntries.length === 0 || (isAudioBook && tocHasTimeData)) return null;
 
     let currentEntry = tocEntries[0];
-    for (const entry of tocEntries) {
-      if (entry.pageNumber <= activePage.pageNumber) {
-        currentEntry = entry;
-        continue;
+    const findInFlatTree = (entries: ReaderTocEntry[]) => {
+      for (const entry of entries) {
+        if (entry.pageNumber <= activePage.pageNumber) {
+          currentEntry = entry;
+        }
+        if (entry.children) findInFlatTree(entry.children);
       }
-      break;
-    }
-
+    };
+    findInFlatTree(tocEntries);
     return currentEntry;
-  }, [activePage, tocEntries]);
+  }, [activePage, tocEntries, isAudioBook, tocHasTimeData]);
+
+  const currentTocEntry = currentTocEntryTime ?? currentTocEntryPage;
 
   // Clear click popup on page change
   useEffect(() => { setVocabClick(null); setSentenceClick(null); setNoteClick(null); }, [pageIndex]);
@@ -740,6 +1016,35 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
       if (jumpHighlightTimerRef.current) clearTimeout(jumpHighlightTimerRef.current);
     };
   }, []);
+
+  // Auto-expand the chapter containing current playback position
+  useEffect(() => {
+    if (!isAudioBook || !tocHasTimeData || tocEntries.length === 0) return;
+    const findAncestors = (entries: ReaderTocEntry[], path: string[]): string[] | null => {
+      for (const entry of entries) {
+        if (entry.startMs != null && entry.endMs != null &&
+            audioSync.currentTimeMs >= entry.startMs && audioSync.currentTimeMs < entry.endMs) {
+          return path;
+        }
+        if (entry.children && entry.children.length > 0) {
+          const result = findAncestors(entry.children, [...path, entry.id]);
+          if (result) return result;
+        }
+      }
+      return null;
+    };
+    const ancestors = findAncestors(tocEntries, []);
+    if (ancestors) {
+      setExpandedChapterIds((prev) => {
+        const next = new Set(prev);
+        let changed = false;
+        for (const id of ancestors) {
+          if (!next.has(id)) { next.add(id); changed = true; }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [audioSync.currentTimeMs, isAudioBook, tocHasTimeData, tocEntries]);
 
   const progress = useMemo(() => {
     if (!totalPages) {
@@ -754,12 +1059,29 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     setIsSidebarOpen((current) => !(current && sidebarTab === preferredTab));
   }, [sidebarTab, tocEntries.length]);
 
+  const togglePlayback = useCallback(() => {
+    if (showVideo && videoElementRef.current) {
+      const v = videoElementRef.current;
+      if (v.paused) v.play().catch(() => {}); else v.pause();
+    } else {
+      audioSync.togglePlayPause();
+    }
+  }, [showVideo, audioSync]);
+
   const updateProgress = useCallback((nextIndex: number) => {
     if (!content) {
       return;
     }
 
     const clampedIndex = Math.min(Math.max(nextIndex, 0), content.pages.length - 1);
+
+    // Prevent auto-advance from fighting manual backward navigation in audio books.
+    // When the user navigates to a page whose audio content has already passed,
+    // mark it so the auto-advance effect won't immediately jump forward again.
+    if (clampedIndex < pageIndexRef.current && clampedIndex < content.pages.length - 1) {
+      autoAdvanceRef.current = clampedIndex + 1;
+    }
+
     setPageIndex(clampedIndex);
     onUpdateBook({
       ...book,
@@ -801,7 +1123,10 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
       if (e.target instanceof HTMLElement && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
       if (e.key === 'ArrowRight') { e.preventDefault(); updateProgress(pageIndexRef.current + 1); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); updateProgress(pageIndexRef.current - 1); }
-      else if (e.key === ' ' && isAudioBook) { e.preventDefault(); audioSync.togglePlayPause(); }
+      else if (e.key === ' ' && isAudioBook) {
+        e.preventDefault();
+        togglePlayback();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -813,12 +1138,14 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     }
 
     const targetPageIndex = content.pages.findIndex((page) => page.pageNumber === jumpToVocab.pageNumber);
+    console.log('[jumpToSentence] targetPage=', jumpToVocab.pageNumber, 'targetIndex=', targetPageIndex, 'currentIndex=', pageIndex, 'totalPages=', content.pages.length);
     if (targetPageIndex < 0) {
       onJumpToVocabHandled?.();
       return;
     }
 
     if (pageIndex !== targetPageIndex) {
+      console.log('[jumpToSentence] navigating to page', targetPageIndex);
       updateProgress(targetPageIndex);
       return;
     }
@@ -850,6 +1177,41 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
 
     onJumpToVocabHandled?.();
   }, [content, jumpToVocab, onJumpToVocabHandled, pageIndex, updateProgress]);
+
+  // Apply DOM-based highlights for rich HTML pages
+  const handleHtmlWordClick = useCallback((entry: VocabEntry, rect: DOMRect) => {
+    setVocabClick({ entry, panelTop: rect.bottom + 4, panelLeft: rect.left });
+  }, []);
+
+  const handleHtmlSentenceClick = useCallback((entry: TranslatedSentence, rect: DOMRect) => {
+    setSentenceClick({ entry, top: rect.bottom + 4, left: rect.left });
+  }, []);
+
+  const handleHtmlNoteClick = useCallback((notes: ReadingNote[], element: HTMLElement) => {
+    const rect = element.getBoundingClientRect();
+    setNoteClick({ notes, top: rect.bottom + 4, left: rect.left });
+  }, []);
+
+  useEffect(() => {
+    const article = articleRef.current;
+    if (!article || !activePage?.html) return;
+
+    const raf = requestAnimationFrame(() => {
+      applyHtmlHighlights(
+        article,
+        vocabHighlightMap,
+        highlightRegex,
+        sentenceHighlightMap,
+        sentenceHighlightRegex,
+        savedNotes,
+        handleHtmlWordClick,
+        handleHtmlSentenceClick,
+        handleHtmlNoteClick,
+      );
+    });
+
+    return () => cancelAnimationFrame(raf);
+  }, [activePage, vocabHighlightMap, highlightRegex, sentenceHighlightMap, sentenceHighlightRegex, savedNotes, handleHtmlWordClick, handleHtmlSentenceClick, handleHtmlNoteClick]);
 
   const persistBookmarks = async (nextBookmarks: ReaderBookmark[], previousBookmarks: ReaderBookmark[]) => {
     setBookmarkSyncError('');
@@ -1015,7 +1377,15 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   }, []);
 
   const handleNoteClick = useCallback((target: HTMLElement) => {
-    const notes = pageNotes.filter(n => n.quotedText && (target.textContent ?? '').includes(n.quotedText));
+    const normTargetText = (target.textContent ?? '').normalize('NFC');
+    console.log('[handleNoteClick] target:', target.tagName, target.className, 'textContent:', normTargetText.slice(0, 80));
+    console.log('[handleNoteClick] pageNotes count:', pageNotes.length, 'pageNotes:', pageNotes.map(n => ({ id: n.id, quotedText: n.quotedText?.slice(0, 40), pageNumber: n.pageNumber })));
+    const notes = pageNotes.filter(n => {
+      if (!n.quotedText) return false;
+      const normQuoted = n.quotedText.normalize('NFC');
+      return normTargetText.includes(normQuoted) || normQuoted.includes(normTargetText);
+    });
+    console.log('[handleNoteClick] matched notes:', notes.length);
     if (notes.length === 0) return;
     setVocabClick(null);
     setSentenceClick(null);
@@ -1029,12 +1399,19 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     });
   }, [pageNotes]);
 
+  // Constrain right-side panels so they never exceed the reader card height.
+  const constrainToReader = (panelTop: number): number | undefined => {
+    const cardBottom = readerCardRef.current?.getBoundingClientRect().bottom;
+    if (!cardBottom) return undefined;
+    return Math.max(cardBottom - panelTop - 16, 200);
+  };
+
   if (isLoadingContent) {
     return (
       <div className="bg-surface border border-border rounded-3xl min-h-[420px] shadow-sm flex items-center justify-center">
         <div className="flex flex-col items-center gap-3 text-text-secondary">
           <Loader2 size={24} className="animate-spin text-accent" />
-          <p className="text-xs font-bold uppercase tracking-[0.2em]">Loading book</p>
+          <p className="text-xs font-bold uppercase tracking-[0.2em]">{t('reader.loadingBook')}</p>
         </div>
       </div>
     );
@@ -1046,16 +1423,16 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     return (
       <div className="bg-surface border border-border rounded-3xl min-h-[420px] shadow-sm flex items-center justify-center p-8 text-center">
         <div className="space-y-3 max-w-md">
-          <p className="text-sm font-bold text-text-primary">Unable to open this imported book</p>
+          <p className="text-sm font-bold text-text-primary">{t('reader.unableToOpen')}</p>
           <p className="text-xs text-text-secondary leading-relaxed">
-            {contentError || book.importError || 'No readable content was found for this file.'}
+            {contentError || book.importError || t('reader.noReadableContent')}
           </p>
           {isAudioError && (
             <button
               onClick={() => { setTranscribeAction('retry'); setShowRetranscribeConfirm(true); }}
               className="mt-2 px-4 py-2 bg-accent text-white rounded-full text-xs font-bold hover:bg-opacity-90 transition-all"
             >
-              Retry Transcription
+              {t('reader.retryTranscription')}
             </button>
           )}
         </div>
@@ -1065,26 +1442,63 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
 
   const isAudioProcessing = isAudioBook && content && content.pages.length === 0 && !contentError && isTranscribing;
   const isAudioDownloading = isAudioBook && content && content.pages.length === 0 && !contentError && !isTranscribing && bookImportStatus === 'processing';
+  const isAudioProcessingSubs = isAudioBook && content && content.pages.length === 0 && !contentError && !isTranscribing && bookImportStatus === 'processing_subs';
   const isAudioWaiting = isAudioBook && content && content.pages.length === 0 && !contentError && !isTranscribing && bookImportStatus === 'ready';
 
   return (
-    <div ref={readerShellRef} className="relative">
-      <div className="bg-surface border-border rounded-3xl overflow-hidden min-h-[520px] flex flex-col shadow-sm border">
+    <div ref={readerShellRef} className="relative lg:h-full">
+      <div ref={readerCardRef} className="bg-surface border-border rounded-3xl overflow-hidden min-h-[520px] flex flex-col shadow-sm border lg:h-full">
         <div className="px-6 py-5 border-b border-bg bg-bg/30 flex flex-col gap-5 md:px-8 lg:px-10">
           <div className="flex items-start justify-between gap-4">
             <div>
               <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.2em] text-text-muted">
-                <span>{book.contentType} Reader</span>
+                <span>{book.contentType === 'PDF' ? t('reader.pdfReader') : `${book.contentType} Reader`}</span>
                 {activePage && (
                   <>
                     <span className="w-1 h-1 rounded-full bg-text-muted/40" />
                     <span>{activePage.label}</span>
                   </>
                 )}
+                {content?.sourceUrl && (
+                  <>
+                    <span className="w-1 h-1 rounded-full bg-text-muted/40" />
+                    <a
+                      href={content.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-accent hover:underline normal-case tracking-normal"
+                      title={content.sourceUrl}
+                    >
+                      <ExternalLink size={12} />
+                      <span>{t('reader.viewOriginal')}</span>
+                    </a>
+                  </>
+                )}
               </div>
               {bookmarkSyncError ? (
                 <p className="text-[11px] text-red-500 mt-2">{bookmarkSyncError}</p>
               ) : null}
+              {chapterAnalysisError ? (
+                <p className="text-[11px] text-red-500 mt-2">{chapterAnalysisError}</p>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-0.5 flex-shrink-0">
+              <button
+                onClick={() => setFontSizeLevel((l) => Math.max(l - 1, -2))}
+                disabled={fontSizeLevel <= -2}
+                className="w-6 h-6 rounded-full border border-border flex items-center justify-center text-text-secondary hover:bg-bg transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                aria-label="Decrease font size"
+              >
+                <span className="text-xs font-medium leading-none">−</span>
+              </button>
+              <button
+                onClick={() => setFontSizeLevel((l) => Math.min(l + 1, 4))}
+                disabled={fontSizeLevel >= 4}
+                className="w-6 h-6 rounded-full border border-border flex items-center justify-center text-text-secondary hover:bg-bg transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                aria-label="Increase font size"
+              >
+                <span className="text-xs font-medium leading-none">+</span>
+              </button>
             </div>
           </div>
 
@@ -1094,21 +1508,28 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                 {audioSync.isLoaded && (
                   <>
                     <button
-                      onClick={audioSync.togglePlayPause}
+                      onClick={togglePlayback}
                       className="w-7 h-7 flex items-center justify-center rounded-full bg-accent text-white hover:bg-opacity-90 active:scale-95 transition-all flex-shrink-0"
-                      title={audioSync.isPlaying ? 'Pause' : 'Play'}
+                      title={(showVideo ? videoIsPlaying : audioSync.isPlaying) ? t('reader.pause') : t('reader.play')}
                     >
-                      {audioSync.isPlaying ? <Pause size={12} /> : <Play size={12} className="ml-0.5" />}
+                      {(showVideo ? videoIsPlaying : audioSync.isPlaying) ? <Pause size={12} /> : <Play size={12} className="ml-0.5" />}
                     </button>
                     <span className="text-[10px] text-text-secondary font-mono tabular-nums flex-shrink-0 whitespace-nowrap">
-                      {formatTime(audioSync.currentTimeMs)}/{formatTime(audioSync.durationMs)}
+                      {formatTime(showVideo ? videoTimeMs : audioSync.currentTimeMs)}/{formatTime(audioSync.durationMs)}
                     </span>
                     <input
                       type="range"
                       min={0}
                       max={audioSync.durationMs || 1}
-                      value={audioSync.currentTimeMs}
-                      onChange={(e) => audioSync.seek(Number(e.target.value))}
+                      value={showVideo ? videoTimeMs : audioSync.currentTimeMs}
+                      onChange={(e) => {
+                        const ms = Number(e.target.value);
+                        if (showVideo && videoElementRef.current) {
+                          videoElementRef.current.currentTime = ms / 1000;
+                          setVideoTimeMs(ms);
+                        }
+                        audioSync.seek(ms);
+                      }}
                       className="flex-1 min-w-0 reader-slider"
                     />
                     <select
@@ -1120,11 +1541,37 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                         <option key={s} value={s}>{s}x</option>
                       ))}
                     </select>
+                    {videoUrl && (
+                      <button
+                        onClick={() => setShowVideo(!showVideo)}
+                        className={`w-7 h-7 rounded-full border flex items-center justify-center transition-colors flex-shrink-0 ${showVideo ? 'bg-accent text-white border-accent' : 'border-border text-text-secondary hover:bg-bg'}`}
+                        aria-label={showVideo ? 'Hide video' : 'Show video'}
+                        title={showVideo ? 'Hide video' : 'Show video'}
+                      >
+                        <Video size={12} />
+                      </button>
+                    )}
+                    {canToggleSidebar && (
+                      <button
+                        onClick={togglePrimarySidebar}
+                        className={`w-7 h-7 rounded-full border border-border flex items-center justify-center transition-colors flex-shrink-0 ${isSidebarOpen ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
+                        aria-label={isSidebarOpen ? t('reader.hideSidebar') : t('reader.showSidebar')}
+                      >
+                        {isSidebarOpen ? <ChevronLeft size={12} /> : <ChevronRight size={12} />}
+                      </button>
+                    )}
                     <button
-                      onClick={() => { if (isEditing) { setIsEditing(false); setEditTexts({}); } else { setIsEditing(true); } }}
+                      onClick={toggleCurrentPageBookmark}
+                      className={`w-7 h-7 rounded-full border border-border flex items-center justify-center transition-colors flex-shrink-0 ${activeBookmark ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
+                      aria-label={activeBookmark ? t('reader.removeBookmark') : t('reader.addBookmark')}
+                    >
+                      <Bookmark size={12} fill={activeBookmark ? 'currentColor' : 'none'} />
+                    </button>
+                    <button
+                      onClick={() => { if (isEditing) { setIsEditing(false); } else { setEditSession((s) => s + 1); editInitialTextRef.current = activePage?.text ?? ''; editInitialHtmlRef.current = activePage?.html ?? ''; setIsEditing(true); } }}
                       className={`w-6 h-6 rounded-full border border-border flex items-center justify-center text-[9px] font-bold flex-shrink-0 ${isEditing ? 'bg-amber-500 text-white border-amber-500' : 'text-text-secondary hover:bg-bg'}`}
-                      aria-label={isEditing ? 'Exit edit mode' : 'Edit page text'}
-                      title={isEditing ? 'Exit edit mode' : 'Edit'}
+                      aria-label={isEditing ? t('reader.exitEdit') : t('reader.editPage')}
+                      title={isEditing ? t('reader.exitEdit') : t('reader.edit')}
                     >
                       {isEditing ? '✕' : '✎'}
                     </button>
@@ -1132,19 +1579,34 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                       onClick={() => srtInputRef.current?.click()}
                       disabled={isImportingSrt}
                       className="w-6 h-6 rounded-full border border-border flex items-center justify-center text-text-secondary hover:bg-bg transition-colors disabled:opacity-50 flex-shrink-0"
-                      aria-label="Import SRT subtitles"
-                      title="Import SRT"
+                      aria-label={t('reader.importSrt')}
+                      title={t('reader.importSrtShort')}
                     >
                       <span className="text-[7px] font-bold">SRT</span>
                     </button>
                     <button
                       onClick={() => { setRetranscribeLang(book.language); setTranscribeAction('retry'); setShowRetranscribeConfirm(true); }}
                       className="w-6 h-6 rounded-full border border-border flex items-center justify-center text-text-secondary hover:bg-bg transition-colors flex-shrink-0"
-                      aria-label="Re-transcribe audio"
-                      title="Re-transcribe"
+                      aria-label={t('reader.retranscribe')}
+                      title={t('reader.retranscribeShort')}
                     >
                       <span className="text-[7px] font-bold">T</span>
                     </button>
+                    {totalPages > 0 && (
+                      <button
+                        onClick={() => setShowChapterAnalyzeConfirm(true)}
+                        disabled={isAnalyzingChapters}
+                        className={`w-6 h-6 rounded-full border flex items-center justify-center transition-colors disabled:opacity-50 flex-shrink-0 ${(tocEntries.length > 0 && tocEntries.some(e => e.startMs != null)) ? 'bg-accent text-white border-accent' : 'border-border text-text-secondary hover:bg-bg'}`}
+                        aria-label={tocEntries.length > 0 && tocEntries.some(e => e.startMs != null) ? t('reader.reanalyzeChapters') : t('reader.generateChapters')}
+                        title={tocEntries.length > 0 && tocEntries.some(e => e.startMs != null) ? t('reader.reanalyzeChapters') : t('reader.generateChapters')}
+                      >
+                        {isAnalyzingChapters ? (
+                          <Loader2 size={10} className="animate-spin" />
+                        ) : (
+                          <span className="text-[7px] font-bold">Ch</span>
+                        )}
+                      </button>
+                    )}
                   </>
                 )}
               </>
@@ -1158,13 +1620,13 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                   value={pageIndex + 1}
                   onChange={(e) => updateProgress(Number(e.target.value) - 1)}
                   className="flex-1 min-w-0 reader-slider"
-                  aria-label="Reading progress"
+                  aria-label={t('reader.readingProgress')}
                 />
                 {canToggleSidebar && (
                   <button
                     onClick={togglePrimarySidebar}
                     className={`w-8 h-8 rounded-full border border-border flex items-center justify-center transition-colors ${isSidebarOpen ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
-                    aria-label={isSidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+                    aria-label={isSidebarOpen ? t('reader.hideSidebar') : t('reader.showSidebar')}
                   >
                     {isSidebarOpen ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
                   </button>
@@ -1172,7 +1634,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                 <button
                   onClick={toggleCurrentPageBookmark}
                   className={`w-8 h-8 rounded-full border border-border flex items-center justify-center transition-colors ${activeBookmark ? 'bg-accent text-white' : 'text-text-secondary hover:bg-bg'}`}
-                  aria-label={activeBookmark ? 'Remove bookmark' : 'Add bookmark'}
+                  aria-label={activeBookmark ? t('reader.removeBookmark') : t('reader.addBookmark')}
                 >
                   <Bookmark size={13} fill={activeBookmark ? 'currentColor' : 'none'} />
                 </button>
@@ -1197,6 +1659,12 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
         </div>
 
         <div className="relative flex flex-1 min-h-0 flex-col">
+          {shouldShowSidebar && (
+            <div
+              className="hidden lg:block absolute inset-0 z-10"
+              onClick={() => setIsSidebarOpen(false)}
+            />
+          )}
           {shouldShowSidebar ? (
             <aside className="w-full border-b border-bg bg-[var(--color-reader-sidebar)] lg:absolute lg:inset-y-0 lg:left-0 lg:z-20 lg:w-[18rem] xl:w-[20rem] lg:border-b-0 lg:border-r lg:backdrop-blur-sm lg:shadow-xl">
               <div className="flex items-center justify-between gap-3 px-4 py-4 border-b border-bg/80">
@@ -1206,44 +1674,56 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                     disabled={tocEntries.length === 0}
                     className={`px-3 py-1.5 rounded-full text-[11px] font-bold transition-colors ${sidebarTab === 'toc' ? 'bg-accent text-white' : 'text-text-secondary hover:text-text-primary'} ${tocEntries.length === 0 ? 'opacity-40 cursor-not-allowed' : ''}`}
                   >
-                    Outline
+                    {t('reader.outline')}
                   </button>
                   <button
                     onClick={() => setSidebarTab('bookmarks')}
                     className={`px-3 py-1.5 rounded-full text-[11px] font-bold transition-colors ${sidebarTab === 'bookmarks' ? 'bg-accent text-white' : 'text-text-secondary hover:text-text-primary'}`}
                   >
-                    Bookmarks
+                    {t('reader.bookmarks')}
                   </button>
                 </div>
 
                 <button
                   onClick={() => setIsSidebarOpen(false)}
                   className="hidden lg:flex w-8 h-8 rounded-full border border-border text-text-secondary hover:text-text-primary hover:bg-surface transition-colors items-center justify-center"
-                  aria-label="Hide reader sidebar"
+                  aria-label={t('reader.hideReaderSidebar')}
                 >
                   <ChevronLeft size={14} />
                 </button>
               </div>
 
-              <div className="px-2 py-3 max-h-[18rem] overflow-y-auto lg:max-h-none lg:h-full">
+              <div className="px-2 py-3 max-h-[18rem] overflow-y-auto lg:max-h-none lg:h-full lg:overflow-y-auto">
                 {sidebarTab === 'toc' ? (
                   tocEntries.length > 0 ? (
-                    <div className="space-y-1">
-                      {tocEntries.map((entry) => (
-                        <button
-                          key={`${entry.id}_${entry.pageNumber}`}
-                          onClick={() => updateProgress(entry.pageNumber - 1)}
-                          className={`w-full text-left rounded-2xl px-3 py-2.5 transition-colors ${currentTocEntry?.id === entry.id && currentTocEntry?.pageNumber === entry.pageNumber ? 'bg-accent text-white shadow-sm' : 'text-text-secondary hover:bg-surface hover:text-text-primary'}`}
-                          style={{ paddingLeft: `${Math.max(entry.level - 1, 0) * 14 + 12}px` }}
-                        >
-                          <p className="text-xs font-semibold leading-relaxed">{entry.label}</p>
-                          <p className={`text-[10px] mt-1 ${currentTocEntry?.id === entry.id && currentTocEntry?.pageNumber === entry.pageNumber ? 'text-white/75' : 'text-text-muted'}`}>Page {entry.pageNumber}</p>
-                        </button>
-                      ))}
+                    <TocTree
+                      entries={tocEntries}
+                      depth={0}
+                      activeEntryId={currentTocEntry?.id ?? ''}
+                      expandedIds={expandedChapterIds}
+                      onToggle={(id) => {
+                        setExpandedChapterIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(id)) next.delete(id); else next.add(id);
+                          return next;
+                        });
+                      }}
+                      onSelect={(entry) => {
+                        if (isAudioBook && entry.startMs != null) {
+                          audioSync.seek(entry.startMs);
+                        } else {
+                          updateProgress(entry.pageNumber - 1);
+                        }
+                      }}
+                      isAudioBook={isAudioBook && tocHasTimeData}
+                    />
+                  ) : isAudioBook && totalPages > 0 ? (
+                    <div className="px-4 py-10 text-center space-y-3">
+                      <p className="text-xs font-medium text-text-muted">{t('reader.noChaptersYet')}</p>
                     </div>
                   ) : (
                     <div className="px-4 py-10 text-center">
-                      <p className="text-xs font-medium text-text-muted">This file does not include a table of contents.</p>
+                      <p className="text-xs font-medium text-text-muted">{t('reader.noToc')}</p>
                     </div>
                   )
                 ) : bookmarks.length > 0 ? (
@@ -1259,14 +1739,14 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                             className="text-left min-w-0 flex-1"
                           >
                             <p className="text-xs font-semibold text-text-primary">{bookmark.label}</p>
-                            <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted mt-1">Page {bookmark.pageNumber}</p>
-                            <p className="text-xs text-text-secondary mt-2 leading-5">{bookmark.preview || 'Jump back to this saved page.'}</p>
+                            <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted mt-1">{t('translib.page')} {bookmark.pageNumber}</p>
+                            <p className="text-xs text-text-secondary mt-2 leading-5">{bookmark.preview || t('reader.jumpBack')}</p>
                           </button>
                           <button
                             onClick={() => removeBookmark(bookmark.pageNumber)}
                             className="w-8 h-8 rounded-full text-text-muted hover:text-red-500 hover:bg-red-500/10 transition-colors flex items-center justify-center"
-                            aria-label={`Remove bookmark for page ${bookmark.pageNumber}`}
-                            title={`Remove bookmark for page ${bookmark.pageNumber}`}
+                            aria-label={t('reader.removeBookmarkFor', {page: bookmark.pageNumber})}
+                            title={t('reader.removeBookmarkFor', {page: bookmark.pageNumber})}
                           >
                             <X size={14} />
                           </button>
@@ -1276,19 +1756,19 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                   </div>
                 ) : (
                   <div className="px-4 py-10 text-center">
-                    <p className="text-xs font-medium text-text-muted">Use the bookmark icon on the top right to pin the current page.</p>
+                    <p className="text-xs font-medium text-text-muted">{t('reader.useBookmarkHint')}</p>
                   </div>
                 )}
               </div>
             </aside>
           ) : null}
 
-          <div className="flex-1 overflow-y-auto px-6 py-8 md:px-10 md:py-10 lg:px-14 lg:py-12 lg:min-h-[72vh]">
+          <div className="flex-1 overflow-y-auto px-6 py-8 md:px-10 md:py-10 lg:px-14 lg:py-12">
             {isAudioProcessing ? (
               <div className="flex items-center justify-center min-h-[320px]">
                 <div className="flex flex-col items-center gap-4 w-72">
                   <Loader2 size={24} className="animate-spin text-accent" />
-                  <p className="text-xs font-bold uppercase tracking-[0.2em] text-text-secondary">Transcribing audio...</p>
+                  <p className="text-xs font-bold uppercase tracking-[0.2em] text-text-secondary">{t('reader.transcribing')}</p>
                   {transcriptionProgress ? (
                     <>
                       <div className="w-full bg-border rounded-full h-2 overflow-hidden">
@@ -1298,11 +1778,11 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                         />
                       </div>
                       <p className="text-[11px] text-text-muted">
-                        {transcriptionProgress.wordCount.toLocaleString()} words recognized{transcriptionProgress.estimatedProgress > 0 ? ` · ${Math.round(transcriptionProgress.estimatedProgress * 100)}%` : ''}
+                        {transcriptionProgress.wordCount.toLocaleString()} {t('reader.wordsRecognized')}{transcriptionProgress.estimatedProgress > 0 ? ` · ${Math.round(transcriptionProgress.estimatedProgress * 100)}%` : ''}
                       </p>
                     </>
                   ) : (
-                    <p className="text-[11px] text-text-muted">This may take a few minutes depending on file size.</p>
+                    <p className="text-[11px] text-text-muted">{t('reader.mayTakeMinutes')}</p>
                   )}
                 </div>
               </div>
@@ -1310,125 +1790,140 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
               <div className="flex items-center justify-center min-h-[320px]">
                 <div className="flex flex-col items-center gap-5 max-w-sm text-center">
                   <Loader2 size={32} className="text-accent animate-spin" />
-                  <p className="text-sm font-bold text-text-primary">Downloading audio…</p>
+                  <p className="text-sm font-bold text-text-primary">{t('reader.downloading')}</p>
                   <p className="text-xs text-text-secondary leading-relaxed">
-                    The audio is still being downloaded. This may take a minute or two depending on the file size.
+                    {t('reader.downloadingDesc')}
+                  </p>
+                </div>
+              </div>
+            ) : isAudioProcessingSubs ? (
+              <div className="flex items-center justify-center min-h-[320px]">
+                <div className="flex flex-col items-center gap-5 max-w-sm text-center">
+                  <Loader2 size={32} className="text-accent animate-spin" />
+                  <p className="text-sm font-bold text-text-primary">{t('reader.processingSubs')}</p>
+                  <p className="text-xs text-text-secondary leading-relaxed">
+                    {t('reader.processingSubsDesc')}
                   </p>
                 </div>
               </div>
             ) : isAudioWaiting ? (
               <div className="flex items-center justify-center min-h-[320px]">
                 <div className="flex flex-col items-center gap-5 max-w-sm text-center">
-                  <p className="text-sm font-bold text-text-primary">Audio book ready</p>
+                  <p className="text-sm font-bold text-text-primary">{t('reader.audioReady')}</p>
                   <p className="text-xs text-text-secondary leading-relaxed">
-                    This book hasn't been transcribed yet. You can play the audio now, or start transcription to enable word-synced reading.
+                    {t('reader.audioReadyDesc')}
                   </p>
                   <div className="flex items-center gap-3">
                     <button
                       onClick={() => { setTranscribeAction('start'); setShowRetranscribeConfirm(true); }}
                       className="px-5 py-2.5 bg-accent text-white rounded-full text-xs font-bold hover:bg-opacity-90 transition-all"
                     >
-                      Start Transcription
+                      {t('reader.startTranscription')}
                     </button>
                     <button
                       onClick={() => srtInputRef.current?.click()}
                       disabled={isImportingSrt}
                       className="px-5 py-2.5 border border-border text-text-secondary rounded-full text-xs font-bold hover:bg-bg transition-all disabled:opacity-50"
                     >
-                      {isImportingSrt ? 'Importing...' : 'Import SRT'}
+                      {isImportingSrt ? t('reader.importing') : t('reader.importSrtShort')}
                     </button>
                   </div>
                 </div>
               </div>
             ) : activePage ? (
               <>{isEditing ? (
-              <div className="max-w-4xl mx-auto space-y-5">
-                <textarea
-                  value={editTexts[pageIndex] ?? activePage.text}
-                  onChange={(e) => setEditTexts((prev) => ({ ...prev, [pageIndex]: e.target.value }))}
-                  className="w-full min-h-[50vh] bg-surface border border-border rounded-2xl p-6 font-serif text-[1.2rem] leading-[2] text-text-primary resize-y focus:outline-none focus:border-accent/50"
+              <div className="max-w-4xl mx-auto space-y-4">
+                <article
+                  key={`edit-${editSession}`}
+                  ref={editArticleRef}
+                  contentEditable
+                  suppressContentEditableWarning
+                  data-page-number={activePage.pageNumber}
+                  className="reader-body font-serif text-text-primary outline-none rounded-xl p-2 ring-2 ring-accent/30 focus:ring-accent/50 transition-shadow"
+                  style={{ fontSize: `${readerFontSize}rem`, lineHeight: readerLineHeight }}
+                  dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(editInitialHtml).normalize('NFC') }}
                 />
+                {saveError && (
+                  <p className="text-xs text-red-500 font-medium px-1">{saveError}</p>
+                )}
                 <div className="flex items-center gap-3 justify-end">
                   <button
-                    onClick={() => { setIsEditing(false); setEditTexts({}); }}
+                    onClick={() => { setIsEditing(false); setSaveError(''); }}
                     className="px-5 py-2 rounded-full border border-border text-xs font-bold text-text-secondary hover:bg-bg transition-colors"
                   >
-                    Cancel
+                    {t('reader.cancel')}
                   </button>
                   <button
                     disabled={isSaving}
                     onClick={async () => {
                       setIsSaving(true);
+                      setSaveError('');
                       try {
-                        const newText = editTexts[pageIndex] ?? activePage.text;
+                        const editEl = editArticleRef.current;
+                        const newText = editEl?.innerText ?? '';
+                        const body: Record<string, unknown> = { text: newText };
+                        if (activePage.html) {
+                          body.html = editEl?.innerHTML ?? '';
+                        }
                         const r = await fetch(`/api/books/${book.id}/pages/${pageIndex}`, {
                           method: 'PUT',
                           headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ text: newText }),
+                          body: JSON.stringify(body),
                         });
-                        if (!r.ok) throw new Error('Failed to save');
+                        if (!r.ok) {
+                          const err = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+                          throw new Error(err.error || `Failed to save (${r.status})`);
+                        }
                         if (!content) return;
+                        const oldPage = content.pages[pageIndex];
+                        const syncedPage = { ...oldPage, text: newText };
+                        if (typeof body.html === 'string') {
+                          syncedPage.html = body.html;
+                        }
+                        if (oldPage.segments && oldPage.segments.length > 0) {
+                          syncedPage.segments = syncSegmentsToText(oldPage.segments, newText);
+                        }
                         const newPages = content.pages.map((p, i) =>
-                          i === pageIndex ? { ...p, text: newText } : p,
+                          i === pageIndex ? syncedPage : p,
                         );
                         setContent({ ...content, pages: newPages });
                         setIsEditing(false);
-                        setEditTexts({});
-                      } catch { /* ignore save errors */ }
-                      finally { setIsSaving(false); }
+                      } catch (err) {
+                        setSaveError(err instanceof Error ? err.message : 'Save failed');
+                      } finally { setIsSaving(false); }
                     }}
                     className="px-5 py-2 rounded-full bg-accent text-white text-xs font-bold hover:bg-opacity-90 transition-colors disabled:opacity-50"
                   >
-                    {isSaving ? 'Saving...' : 'Save'}
+                    {isSaving ? t('reader.saving') : t('reader.save')}
                   </button>
                 </div>
               </div>
+            ) : activePage?.html ? (
+              <article
+                ref={articleRef}
+                data-page-number={activePage.pageNumber}
+                onMouseUp={handleSelection}
+                className="reader-body max-w-4xl mx-auto font-serif text-text-primary selection:bg-accent selection:text-white"
+                style={{ fontSize: `${readerFontSize}rem`, lineHeight: readerLineHeight }}
+                dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(activePage.html).normalize('NFC') }}
+              />
             ) : (
               <article
                 ref={articleRef}
                 data-page-number={activePage.pageNumber}
                 onMouseUp={handleSelection}
-                className="reader-body max-w-4xl mx-auto font-serif text-[1.45rem] leading-[2.05] text-text-primary selection:bg-accent selection:text-white"
+                className="reader-body max-w-4xl mx-auto font-serif text-text-primary selection:bg-accent selection:text-white"
+                style={{ fontSize: `${readerFontSize}rem`, lineHeight: readerLineHeight }}
               >
-                {isAudioBook && activePage.segments && activePage.segments.length > 0
-                  ? (() => {
-                      const SENTENCE_END = /[.!?。！？]$/;
-                      const result: React.ReactNode[] = [];
-                      for (let i = 0; i < activePage.segments.length; i++) {
-                        const seg = activePage.segments[i];
-                        const isActive = audioSync.currentTimeMs >= seg.startMs && audioSync.currentTimeMs < seg.endMs;
-                        const prevEndMs = i > 0 ? activePage.segments[i - 1].endMs : 0;
-                        if (i > 0 && seg.startMs - prevEndMs > 2000) {
-                          result.push(<div key={`pb_${i}`} className="h-6" />);
-                        }
-                        const segContent = (highlightRegex || sentenceHighlightRegex)
-                          ? tokenizeParagraphCombined(seg.text, sentenceHighlightMap, sentenceHighlightRegex, vocabHighlightMap, highlightRegex, handleVocabClick, handleSentenceClick)
-                          : seg.text;
-                        const endsWithPunct = SENTENCE_END.test(seg.text.trim());
-                        result.push(
-                          <span
-                            key={`seg_${activePage.pageNumber}_${i}`}
-                            data-segment-start={seg.startMs}
-                            data-segment-end={seg.endMs}
-                            className={`sentence-timed${isActive ? ' sentence-active' : ''}`}
-                            onClick={() => audioSync.seek(seg.startMs)}
-                          >
-                            {segContent}
-                          </span>,
-                        );
-                        result.push(endsWithPunct ? <br key={`br_${i}`} /> : <span key={`segsp_${i}`}> </span>);
-                      }
-                      return result;
-                    })()
-                  : isAudioBook && activePage.words
-                    ? renderedParagraphs.reduce((acc, paragraph, index) => {
+                {isAudioBook && activePage.words
+                  ? renderedParagraphs.reduce((acc, paragraph, index) => {
                       const { elements, consumed } = renderAudioParagraph(
                         paragraph,
                         activePage.words,
                         acc.offset,
                         audioSync.currentTimeMs,
                         (ms: number) => audioSync.seek(ms),
-                        { highlightMap: vocabHighlightMap, regex: highlightRegex, sentenceMap: sentenceHighlightMap, sentenceRegex: sentenceHighlightRegex, onWordClick: handleVocabClick, onSentenceClick: handleSentenceClick, noteSegments: paragraphNoteSegments?.get(index), onNoteClick: handleNoteClick },
+                        { highlightMap: vocabHighlightMap, regex: highlightRegex, sentenceMap: sentenceHighlightMap, sentenceRegex: sentenceHighlightRegex, onWordClick: handleVocabClick, onSentenceClick: handleSentenceClick, noteSegments: paragraphNoteSegments?.get(index), onNoteClick: handleNoteClick, pageSegments: activePage.segments },
                       );
                       acc.elements.push(
                         <p key={`${activePage.pageNumber}_${index}`} className="mb-8 last:mb-0">
@@ -1460,7 +1955,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                               <span
                                 key={segIdx}
                                 className="reflection-inline cursor-pointer"
-                                onClick={(e) => {
+                                onClickCapture={(e) => {
                                   e.stopPropagation();
                                   handleNoteClick(e.currentTarget as HTMLElement);
                                 }}
@@ -1482,16 +1977,19 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
 
       {/* Reflection tooltip */}
       <AnimatePresence>
-        {noteClick && (
+        {noteClick && (() => {
+          const noteMaxH = constrainToReader(noteClick.top);
+          return (
           <motion.div
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 4 }}
-            className="fixed z-[199] w-[min(22rem,calc(100vw-1.5rem))] bg-surface rounded-2xl shadow-2xl border border-accent/20 p-4 space-y-3 max-h-[60vh] overflow-y-auto"
+            className="fixed z-[199] w-[min(22rem,calc(100vw-1.5rem))] bg-surface rounded-2xl shadow-2xl border border-accent/20 p-4 space-y-3 overflow-y-auto"
             style={{
               top: `${noteClick.top}px`,
               left: noteClick.left !== undefined ? `${noteClick.left}px` : undefined,
-              right: noteClick.left === undefined ? '1.5rem' : undefined
+              right: noteClick.left === undefined ? '1.5rem' : undefined,
+              maxHeight: noteMaxH !== undefined ? `${noteMaxH}px` : undefined,
             }}
           >
             {noteClick.notes.map((note, i) => (
@@ -1500,7 +1998,8 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
               </div>
             ))}
           </motion.div>
-        )}
+          );
+        })()}
       </AnimatePresence>
 
       <ReaderFloatingControls items={floatingControls} anchorRef={readerShellRef} />
@@ -1518,6 +2017,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
             savedVocab={savedVocab}
             panelTop={selection.panelTop}
             panelLeft={selection.panelLeft}
+            maxPanelHeight={constrainToReader(selection.panelTop)}
             onSaveVocab={onSaveVocab}
             onClose={() => setSelection(null)}
           />
@@ -1536,13 +2036,13 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
               onClick={() => setSelectionAction('translate')}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-bg border border-border text-text-secondary hover:text-text-primary hover:border-accent/30 transition-all text-sm font-medium"
             >
-              🌐 Translate
+              🌐 {t('sentence.translate')}
             </button>
             <button
               onClick={() => setSelectionAction('reflect')}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-accent text-white hover:bg-opacity-90 transition-all text-sm font-bold"
             >
-              ✎ Reflect
+              ✎ {t('sentence.reflect')}
             </button>
           </motion.div>
         )}
@@ -1576,6 +2076,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
             bookId={book.id}
             panelTop={sentenceSelection.panelTop}
             panelLeft={sentenceSelection.panelLeft}
+            maxPanelHeight={sentenceSelection.panelTop !== undefined ? constrainToReader(sentenceSelection.panelTop) : undefined}
             onSaveTranslation={onSaveTranslation}
             onClose={() => {
               setSelectionAction(null);
@@ -1593,6 +2094,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
             bookId={book.id}
             panelTop={sentenceSelection.panelTop}
             panelLeft={sentenceSelection.panelLeft}
+            maxPanelHeight={sentenceSelection.panelTop !== undefined ? constrainToReader(sentenceSelection.panelTop) : undefined}
             onSave={(note) => {
               onSaveReflection(note);
             }}
@@ -1609,29 +2111,35 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
           entry={vocabClick.entry}
           language={book.language}
           position={{ top: vocabClick.panelTop, left: vocabClick.panelLeft }}
+          maxPanelHeight={constrainToReader(vocabClick.panelTop)}
           onClose={() => setVocabClick(null)}
         />
       )}
 
-      {sentenceClick && !selection && !sentenceSelection && (
+      {sentenceClick && !selection && !sentenceSelection && (() => {
+        const sentMaxH = constrainToReader(sentenceClick.top);
+        return (
         <div
           className="fixed z-[199] w-[min(22rem,calc(100vw-1.5rem))]"
           style={{
             top: `${sentenceClick.top}px`,
             left: sentenceClick.left !== undefined ? `${sentenceClick.left}px` : undefined,
-            right: sentenceClick.left === undefined ? '1.5rem' : undefined
+            right: sentenceClick.left === undefined ? '1.5rem' : undefined,
+            maxHeight: sentMaxH !== undefined ? `${sentMaxH}px` : undefined,
+            overflow: sentMaxH !== undefined ? 'auto' : undefined,
           }}
         >
           <div className="bg-surface rounded-2xl shadow-2xl border border-yellow-300/60 overflow-hidden">
             <div className="px-5 py-3 border-b border-bg bg-bg/60">
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted">Translation · Page {sentenceClick.entry.pageNumber}</p>
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted">{t('vocab.translationFor', {page: sentenceClick.entry.pageNumber})}</p>
             </div>
             <div className="px-5 py-4">
               <p className="text-sm text-text-primary leading-relaxed">{sentenceClick.entry.translation}</p>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
       <AnimatePresence>
         {showRetranscribeConfirm && (
           <motion.div
@@ -1650,37 +2158,37 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="text-sm font-bold text-text-primary">
-                    {transcribeAction === 'start' ? 'Start Transcription' : 'Re-transcribe Audio'}
+                    {transcribeAction === 'start' ? t('retranscribe.startTitle') : t('retranscribe.retryTitle')}
                   </p>
                   <p className="text-xs text-text-secondary mt-1 leading-relaxed">
                     {transcribeAction === 'start'
-                      ? 'Generate word-synced transcript for this book. This may take a few minutes.'
-                      : 'This will discard the current transcription and re-run speech recognition. This may take a few minutes.'}
+                      ? t('retranscribe.startDesc')
+                      : t('retranscribe.retryDesc')}
                   </p>
                   <div className="mt-3 space-y-3">
                     <div>
-                      <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1">Language</label>
+                      <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1">{t('retranscribe.language')}</label>
                       <select
                         className="w-full px-3 py-2 bg-bg border border-border rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-accent/20"
                         value={retranscribeLang}
                         onChange={(e) => setRetranscribeLang(e.target.value as 'EN' | 'FR' | 'ZH' | 'auto')}
                       >
                         <option value="auto">Auto-detect</option>
-                        <option value="EN">English</option>
-                        <option value="FR">French</option>
-                        <option value="ZH">Chinese</option>
+                        <option value="EN">{t('lang.en')}</option>
+                        <option value="FR">{t('lang.fr')}</option>
+                        <option value="ZH">{t('lang.zh')}</option>
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1">Engine</label>
+                      <label className="block text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-1">{t('retranscribe.engine')}</label>
                       <select
                         className="w-full px-3 py-2 bg-bg border border-border rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-accent/20"
                         value={retranscribeBackend}
                         onChange={(e) => setRetranscribeBackend(e.target.value as 'auto' | 'local' | 'azure')}
                       >
-                        <option value="auto">Auto (local first, then Azure)</option>
-                        <option value="local">Local (faster-whisper / whisper.cpp)</option>
-                        <option value="azure">Azure Speech</option>
+                        <option value="auto">{t('retranscribe.auto')}</option>
+                        <option value="local">{t('retranscribe.local')}</option>
+                        <option value="azure">{t('retranscribe.azure')}</option>
                       </select>
                     </div>
                   </div>
@@ -1697,7 +2205,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                   onClick={() => setShowRetranscribeConfirm(false)}
                   className="px-4 py-2 rounded-full border border-border text-xs font-bold text-text-secondary hover:bg-bg transition-colors"
                 >
-                  Cancel
+                  {t('retranscribe.cancel')}
                 </button>
                 <button
                   onClick={async () => {
@@ -1717,7 +2225,83 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                   }}
                   className="px-4 py-2 rounded-full bg-accent text-white text-xs font-bold hover:bg-opacity-90 transition-colors"
                 >
-                  Transcribe
+                  {t('retranscribe.transcribe')}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {showChapterAnalyzeConfirm && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[200] flex items-center justify-center bg-black/40 backdrop-blur-sm"
+            onMouseDown={(e) => { if (e.target === e.currentTarget) setShowChapterAnalyzeConfirm(false); }}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 8 }}
+              className="bg-surface rounded-2xl shadow-2xl border border-border w-[min(22rem,calc(100vw-2rem))] p-6 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-text-primary">
+                    {tocEntries.length > 0 && tocEntries.some(e => e.startMs != null)
+                      ? t('chapter.reanalyze')
+                      : t('chapter.generate')}
+                  </p>
+                  <p className="text-xs text-text-secondary mt-1 leading-relaxed">
+                    {tocEntries.length > 0 && tocEntries.some(e => e.startMs != null)
+                      ? t('chapter.reanalyzeDesc')
+                      : t('chapter.generateDesc')}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setShowChapterAnalyzeConfirm(false)}
+                  className="w-7 h-7 rounded-full border border-border flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-bg transition-colors flex-shrink-0"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="flex items-center gap-3 justify-end">
+                <button
+                  onClick={() => setShowChapterAnalyzeConfirm(false)}
+                  className="px-4 py-2 rounded-full border border-border text-xs font-bold text-text-secondary hover:bg-bg transition-colors"
+                >
+                  {t('chapter.cancel')}
+                </button>
+                <button
+                  onClick={async () => {
+                    setShowChapterAnalyzeConfirm(false);
+                    setIsAnalyzingChapters(true);
+                    setChapterAnalysisError('');
+                    try {
+                      const r = await fetch(`/api/books/${book.id}/analyze-chapters`, { method: 'POST' });
+                      if (r.ok) {
+                        const data = await r.json() as { chapters: unknown; truncated?: boolean };
+                        if (data.truncated) {
+                          setChapterAnalysisError('Content was too long and was truncated. Chapter analysis only covers the first portion.');
+                        } else {
+                          setChapterAnalysisError('');
+                        }
+                        setRetryCount((c) => c + 1);
+                      } else {
+                        const err = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+                        setChapterAnalysisError(err.error || 'Chapter analysis failed.');
+                      }
+                    } catch {
+                      setChapterAnalysisError('Network error during chapter analysis.');
+                    } finally {
+                      setIsAnalyzingChapters(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-full bg-accent text-white text-xs font-bold hover:bg-opacity-90 transition-colors"
+                >
+                  {t('chapter.analyze')}
                 </button>
               </div>
             </motion.div>
@@ -1744,6 +2328,47 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
           finally { setIsImportingSrt(false); }
         }}
       />
+      {showVideo && videoUrl && (
+        <VideoOverlay
+          videoUrl={videoUrl}
+          audioRef={audioSync.audioRef}
+          subtitles={activePage?.segments}
+          currentTimeMs={showVideo ? videoTimeMs : audioSync.currentTimeMs}
+          isPlaying={showVideo ? videoIsPlaying : audioSync.isPlaying}
+          onTimeUpdate={(ms) => {
+            setVideoTimeMs(ms);
+            const a = audioSync.audioRef.current;
+            if (a && Math.abs(a.currentTime * 1000 - ms) > 300) {
+              a.currentTime = ms / 1000;
+            }
+          }}
+          onPlayStateChange={(playing) => {
+            setVideoIsPlaying(playing);
+          }}
+          onVideoReady={(v) => { videoElementRef.current = v; }}
+          onSeek={(ms) => {
+            const v = videoElementRef.current;
+            if (v) v.currentTime = ms / 1000;
+            setVideoTimeMs(ms);
+            const a = audioSync.audioRef.current;
+            if (a) a.currentTime = ms / 1000;
+          }}
+          onPlayPause={() => {
+            const v = videoElementRef.current;
+            if (!v) return;
+            if (v.paused) {
+              v.play().catch(() => {});
+            } else {
+              v.pause();
+            }
+          }}
+          onClose={() => {
+            setShowVideo(false);
+            setVideoIsPlaying(false);
+            videoElementRef.current = null;
+          }}
+        />
+      )}
     </div>
   );
 }

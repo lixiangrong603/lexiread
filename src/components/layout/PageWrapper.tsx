@@ -7,7 +7,7 @@ export const PageWrapper = ({ children, title, subtitle }: { children: ReactNode
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 10 }}
-      className="md:ml-20 min-h-screen pb-24 md:pb-12 px-6 pt-12 max-w-7xl mx-auto lg:max-w-none lg:px-12"
+      className="md:ml-20 min-h-screen pb-12 px-6 pt-12 max-w-7xl mx-auto lg:max-w-none lg:px-12"
     >
       {(title || subtitle) && (
         <header className="mb-12">
@@ -19,3 +19,4 @@ export const PageWrapper = ({ children, title, subtitle }: { children: ReactNode
     </motion.main>
   );
 };
+
