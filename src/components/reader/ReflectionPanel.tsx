@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { motion } from 'motion/react';
+import { motion, useDragControls } from 'motion/react';
 import { BookmarkPlus, Loader2, X } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import type { ReadingNote } from '../../types';
@@ -30,6 +30,7 @@ export function ReflectionPanel({
 
   const [saving, setSaving] = useState(false);
   const { t } = useLanguage();
+  const dragControls = useDragControls();
 
   const handleSave = async () => {
     const trimmed = reflection.trim();
@@ -70,6 +71,8 @@ export function ReflectionPanel({
   return (
     <motion.div
       drag
+      dragControls={dragControls}
+      dragListener={false}
       dragMomentum={false}
       initial={{ opacity: 0, x: 28, y: 16 }}
       animate={{ opacity: 1, x: 0, y: 0 }}
@@ -82,8 +85,11 @@ export function ReflectionPanel({
         ...(maxPanelHeight !== undefined ? { maxHeight: `${maxPanelHeight}px`, overflow: 'hidden' } : {}),
       }}
     >
-      <div className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden cursor-grab active:cursor-grabbing">
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-bg bg-bg/60">
+      <div className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden">
+        <div
+          className="flex items-start justify-between gap-3 px-5 py-4 border-b border-bg bg-bg/60 cursor-grab active:cursor-grabbing"
+          onPointerDown={(e) => dragControls.start(e)}
+        >
           <div className="flex-1 min-w-0">
             <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted mb-1">
               {t('reflection.pageReflect', {page: pageNumber})}

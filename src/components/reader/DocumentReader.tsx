@@ -885,7 +885,10 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   const totalPages = content?.pages.length ?? 0;
   const tocEntries = content?.toc ?? [];
   const bookmarks = content?.bookmarks ?? [];
-  const renderedParagraphs = activePage ? getRenderableParagraphs(activePage.text) : [];
+  const renderedParagraphs = useMemo(
+    () => activePage ? getRenderableParagraphs(activePage.text) : [],
+    [activePage],
+  );
   const activeBookmark = activePage
     ? bookmarks.find((bookmark) => bookmark.pageNumber === activePage.pageNumber) ?? null
     : null;
@@ -1171,7 +1174,9 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     onJumpToVocabHandled?.();
   }, [content, jumpToVocab, onJumpToVocabHandled, pageIndex, updateProgress]);
 
-  // Apply DOM-based highlights for rich HTML pages
+  // Apply DOM-based highlights for rich HTML pages (page / vocab / sentence data changes).
+  // Does NOT rebuild on sentenceSelection changes — that is handled by a separate
+  // lightweight effect so text selection survives.
   const handleHtmlWordClick = useCallback((entry: VocabEntry, rect: DOMRect) => {
     setVocabClick({ entry, panelTop: rect.bottom + 4, panelLeft: rect.left });
     setSentenceClick(null);
@@ -1213,7 +1218,84 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [activePage, vocabHighlightMap, highlightRegex, sentenceHighlightMap, savedNotes, sentenceSelection, handleHtmlWordClick, handleHtmlSentenceClick, handleHtmlNoteClick]);
+  }, [activePage, vocabHighlightMap, highlightRegex, sentenceHighlightMap, savedNotes, handleHtmlWordClick, handleHtmlSentenceClick, handleHtmlNoteClick]);
+
+  // Lightweight: only toggles pending-sentence highlight without rebuilding DOM.
+  // Uses a ref so the effect body can read the latest sentenceSelection synchronously
+  // without including it in the dependency array.
+  const sentenceSelectionRef = useRef(sentenceSelection);
+  sentenceSelectionRef.current = sentenceSelection;
+
+  useEffect(() => {
+    const article = articleRef.current;
+    if (!article || !activePage?.html) return;
+
+    // If the user has an active text selection, do NOT modify the DOM —
+    // splitting / replacing text nodes would invalidate browser selection
+    // ranges and make Ctrl+C a no-op.  Defer the pending-sentence highlight
+    // until the selection is cleared.
+    const domSelection = window.getSelection();
+    if (domSelection && !domSelection.isCollapsed) {
+      let applied = false;
+      const onSelectionChange = () => {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed) return;
+        document.removeEventListener('selectionchange', onSelectionChange);
+        if (applied) return;
+        applied = true;
+
+        const el = articleRef.current;
+        if (!el) return;
+
+        // Clean up any stale pending spans first.
+        el.querySelectorAll('.sentence-selection-pending').forEach((span) => {
+          const p = span.parentNode;
+          if (p) p.replaceChild(document.createTextNode(span.textContent || ''), span);
+        });
+        el.normalize();
+
+        const p = sentenceSelectionRef.current;
+        if (p?.pageNumber === activePage?.pageNumber && p.text) {
+          applyHtmlHighlights(
+            el,
+            new Map(), null, new Map(), [],
+            p.text,
+            undefined, undefined, undefined,
+          );
+        }
+      };
+      document.addEventListener('selectionchange', onSelectionChange);
+      return () => document.removeEventListener('selectionchange', onSelectionChange);
+    }
+
+    // No active selection — apply immediately.
+    article.querySelectorAll('.sentence-selection-pending').forEach((el) => {
+      const parent = el.parentNode;
+      if (parent) {
+        parent.replaceChild(document.createTextNode(el.textContent || ''), el);
+      }
+    });
+
+    article.normalize();
+
+    const pending = sentenceSelectionRef.current;
+    const isCurrentPage = pending?.pageNumber === activePage.pageNumber;
+
+    if (isCurrentPage && pending?.text) {
+      applyHtmlHighlights(
+        article,
+        new Map(),
+        null,
+        new Map(),
+        [],
+        pending.text,
+        undefined,
+        undefined,
+        undefined,
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sentenceSelection, activePage]);
 
   const persistBookmarks = async (nextBookmarks: ReaderBookmark[], previousBookmarks: ReaderBookmark[]) => {
     setBookmarkSyncError('');
@@ -1904,6 +1986,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                 onMouseUp={handleSelection}
                 className="reader-body max-w-4xl mx-auto font-serif text-text-primary selection:bg-accent selection:text-white"
                 style={{ fontSize: `${readerFontSize}rem`, lineHeight: readerLineHeight }}
+                dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(activePage.html).normalize('NFC') }}
               />
             ) : (
               <article

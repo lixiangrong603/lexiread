@@ -99,6 +99,7 @@ html.dark {
     text-justify: inter-word;
     text-align-last: left;
     hyphens: auto;
+    user-select: text;
   }
 
   /* ── Rich text element styles ── */

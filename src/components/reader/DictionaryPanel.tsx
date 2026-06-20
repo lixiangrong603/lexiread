@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import { motion, useDragControls } from 'motion/react';
 import { BookmarkPlus, BookOpen, Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import { BUILTIN_DICTIONARIES, type Book, type DictionaryMeta, type LookupResult, type VocabEntry } from '../../types';
@@ -190,6 +190,7 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
   } = props;
   const { t } = useLanguage();
   const isEditable = !readOnly;
+  const dragControls = useDragControls();
 
   const [dictionaries, setDictionaries] = useState<DictionaryMeta[]>([]);
   const [selectedDictId, setSelectedDictId] = useState<string>('');
@@ -408,6 +409,8 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
   return (
     <motion.div
       drag
+      dragControls={dragControls}
+      dragListener={false}
       dragMomentum={false}
       initial={{ opacity: 0, x: 28, y: 16 }}
       animate={{ opacity: 1, x: 0, y: 0 }}
@@ -424,11 +427,14 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
       <div
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}
-        className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden backdrop-blur cursor-grab active:cursor-grabbing lg:flex lg:h-full lg:flex-col"
+        className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden backdrop-blur lg:flex lg:h-full lg:flex-col"
         style={maxPanelHeight !== undefined ? { maxHeight: `${maxPanelHeight}px` } : undefined}
       >
         {/* Header */}
-        <div className="border-b border-bg px-5 py-4 bg-bg/60">
+        <div
+          className="border-b border-bg px-5 py-4 bg-bg/60 cursor-grab active:cursor-grabbing"
+          onPointerDown={(e) => dragControls.start(e)}
+        >
           <div className="flex items-center justify-between gap-3">
             <div className="flex-1 min-w-0 pr-2">
               {readOnly ? (
