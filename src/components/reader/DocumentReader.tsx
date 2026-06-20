@@ -1200,9 +1200,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     const article = articleRef.current;
     if (!article || !activePage?.html) return;
 
-    const sanitizedHtml = DOMPurify.sanitize(activePage.html).normalize('NFC');
-    article.innerHTML = sanitizedHtml;
-
+    // innerHTML is set by React via dangerouslySetInnerHTML — only need highlights.
     const raf = requestAnimationFrame(() => {
       applyHtmlHighlights(
         article,
@@ -1210,7 +1208,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
         highlightRegex,
         sentenceHighlightMap,
         savedNotes,
-        sentenceSelection?.pageNumber === activePage.pageNumber ? sentenceSelection.text : null,
+        null, // pending-sentence is handled by the lightweight effect below
         handleHtmlWordClick,
         handleHtmlSentenceClick,
         handleHtmlNoteClick,
@@ -1226,9 +1224,31 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   const sentenceSelectionRef = useRef(sentenceSelection);
   sentenceSelectionRef.current = sentenceSelection;
 
+  const prevPendingRef = useRef<string | null>(null);
+
   useEffect(() => {
     const article = articleRef.current;
     if (!article || !activePage?.html) return;
+
+    const pending = sentenceSelectionRef.current;
+    const pendingKey = pending?.pageNumber === activePage.pageNumber ? (pending.text || null) : null;
+
+    const cleanPendingAndApply = (el: HTMLElement) => {
+      el.querySelectorAll('.sentence-selection-pending').forEach((span) => {
+        const p = span.parentNode;
+        if (p) p.replaceChild(document.createTextNode(span.textContent || ''), span);
+      });
+      el.normalize();
+
+      if (pendingKey) {
+        applyHtmlHighlights(
+          el,
+          new Map(), null, new Map(), [],
+          pendingKey,
+          undefined, undefined, undefined,
+        );
+      }
+    };
 
     // If the user has an active text selection, do NOT modify the DOM —
     // splitting / replacing text nodes would invalidate browser selection
@@ -1236,6 +1256,8 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     // until the selection is cleared.
     const domSelection = window.getSelection();
     if (domSelection && !domSelection.isCollapsed) {
+      if (pendingKey === prevPendingRef.current) return;
+      prevPendingRef.current = pendingKey;
       let applied = false;
       const onSelectionChange = () => {
         const sel = window.getSelection();
@@ -1245,54 +1267,16 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
         applied = true;
 
         const el = articleRef.current;
-        if (!el) return;
-
-        // Clean up any stale pending spans first.
-        el.querySelectorAll('.sentence-selection-pending').forEach((span) => {
-          const p = span.parentNode;
-          if (p) p.replaceChild(document.createTextNode(span.textContent || ''), span);
-        });
-        el.normalize();
-
-        const p = sentenceSelectionRef.current;
-        if (p?.pageNumber === activePage?.pageNumber && p.text) {
-          applyHtmlHighlights(
-            el,
-            new Map(), null, new Map(), [],
-            p.text,
-            undefined, undefined, undefined,
-          );
-        }
+        if (el) cleanPendingAndApply(el);
       };
       document.addEventListener('selectionchange', onSelectionChange);
       return () => document.removeEventListener('selectionchange', onSelectionChange);
     }
 
     // No active selection — apply immediately.
-    article.querySelectorAll('.sentence-selection-pending').forEach((el) => {
-      const parent = el.parentNode;
-      if (parent) {
-        parent.replaceChild(document.createTextNode(el.textContent || ''), el);
-      }
-    });
-
-    article.normalize();
-
-    const pending = sentenceSelectionRef.current;
-    const isCurrentPage = pending?.pageNumber === activePage.pageNumber;
-
-    if (isCurrentPage && pending?.text) {
-      applyHtmlHighlights(
-        article,
-        new Map(),
-        null,
-        new Map(),
-        [],
-        pending.text,
-        undefined,
-        undefined,
-        undefined,
-      );
+    if (pendingKey !== prevPendingRef.current) {
+      prevPendingRef.current = pendingKey;
+      cleanPendingAndApply(article);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sentenceSelection, activePage]);
@@ -1359,6 +1343,18 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   };
 
   const floatingControls: never[] = [];
+
+  const toggleEditing = () => {
+    if (isEditing) {
+      setIsEditing(false);
+      return;
+    }
+
+    setEditSession((s) => s + 1);
+    editInitialTextRef.current = activePage?.text ?? '';
+    editInitialHtmlRef.current = activePage?.html ?? '';
+    setIsEditing(true);
+  };
 
   const removeBookmark = (pageNumber: number) => {
     const nextBookmarks = bookmarks.filter((bookmark) => bookmark.pageNumber !== pageNumber);
@@ -1649,7 +1645,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                       <Bookmark size={12} fill={activeBookmark ? 'currentColor' : 'none'} />
                     </button>
                     <button
-                      onClick={() => { if (isEditing) { setIsEditing(false); } else { setEditSession((s) => s + 1); editInitialTextRef.current = activePage?.text ?? ''; editInitialHtmlRef.current = activePage?.html ?? ''; setIsEditing(true); } }}
+                      onClick={toggleEditing}
                       className={`w-6 h-6 rounded-full border border-border flex items-center justify-center text-[9px] font-bold flex-shrink-0 ${isEditing ? 'bg-amber-500 text-white border-amber-500' : 'text-text-secondary hover:bg-bg'}`}
                       aria-label={isEditing ? t('reader.exitEdit') : t('reader.editPage')}
                       title={isEditing ? t('reader.exitEdit') : t('reader.edit')}
@@ -1718,6 +1714,14 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                   aria-label={activeBookmark ? t('reader.removeBookmark') : t('reader.addBookmark')}
                 >
                   <Bookmark size={13} fill={activeBookmark ? 'currentColor' : 'none'} />
+                </button>
+                <button
+                  onClick={toggleEditing}
+                  className={`w-8 h-8 rounded-full border border-border flex items-center justify-center text-[11px] font-bold transition-colors ${isEditing ? 'bg-amber-500 text-white border-amber-500' : 'text-text-secondary hover:bg-bg'}`}
+                  aria-label={isEditing ? t('reader.exitEdit') : t('reader.editPage')}
+                  title={isEditing ? t('reader.exitEdit') : t('reader.edit')}
+                >
+                  {isEditing ? '✕' : '✎'}
                 </button>
               </>
             )}

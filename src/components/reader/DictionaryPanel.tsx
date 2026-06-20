@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { motion, useDragControls } from 'motion/react';
+import { motion } from 'motion/react';
 import { BookmarkPlus, BookOpen, Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import { BUILTIN_DICTIONARIES, type Book, type DictionaryMeta, type LookupResult, type VocabEntry } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
+import { useDragHandle } from '../../hooks/useDragHandle';
 
 function orderDictionaries(dicts: DictionaryMeta[], preferredLanguage: Book['language']) {
   return [...dicts].sort((left, right) => {
@@ -190,7 +191,7 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
   } = props;
   const { t } = useLanguage();
   const isEditable = !readOnly;
-  const dragControls = useDragControls();
+  const { dragControls, dragHandleClassName, dragHandleDown } = useDragHandle();
 
   const [dictionaries, setDictionaries] = useState<DictionaryMeta[]>([]);
   const [selectedDictId, setSelectedDictId] = useState<string>('');
@@ -425,15 +426,13 @@ export function DictionaryPanel(props: DictionaryPanelProps) {
       className={`fixed right-4 ${zIndexClassName} w-[min(24rem,calc(100vw-1.5rem))] max-h-[min(38rem,calc(100vh-7rem))] md:right-6 lg:right-auto lg:w-[22rem] lg:h-[min(40rem,calc(100vh-8rem))] lg:max-h-none`}
     >
       <div
-        onMouseEnter={onMouseEnter}
-        onMouseLeave={onMouseLeave}
         className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden backdrop-blur lg:flex lg:h-full lg:flex-col"
         style={maxPanelHeight !== undefined ? { maxHeight: `${maxPanelHeight}px` } : undefined}
       >
         {/* Header */}
         <div
-          className="border-b border-bg px-5 py-4 bg-bg/60 cursor-grab active:cursor-grabbing"
-          onPointerDown={(e) => dragControls.start(e)}
+          className={`border-b border-bg px-5 py-4 bg-bg/60 ${dragHandleClassName}`}
+          onPointerDown={dragHandleDown}
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex-1 min-w-0 pr-2">

@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { motion, useDragControls } from 'motion/react';
+import { motion } from 'motion/react';
 import { BookmarkPlus, Loader2, X } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
+import { useDragHandle } from '../../hooks/useDragHandle';
 import type { ReadingNote } from '../../types';
 
 interface ReflectionPanelProps {
@@ -30,7 +31,7 @@ export function ReflectionPanel({
 
   const [saving, setSaving] = useState(false);
   const { t } = useLanguage();
-  const dragControls = useDragControls();
+  const { dragControls, dragHandleClassName, dragHandleDown } = useDragHandle();
 
   const handleSave = async () => {
     const trimmed = reflection.trim();
@@ -87,8 +88,8 @@ export function ReflectionPanel({
     >
       <div className="bg-surface rounded-2xl shadow-2xl border border-accent/20 overflow-hidden">
         <div
-          className="flex items-start justify-between gap-3 px-5 py-4 border-b border-bg bg-bg/60 cursor-grab active:cursor-grabbing"
-          onPointerDown={(e) => dragControls.start(e)}
+          className={`flex items-start justify-between gap-3 px-5 py-4 border-b border-bg bg-bg/60 ${dragHandleClassName}`}
+          onPointerDown={dragHandleDown}
         >
           <div className="flex-1 min-w-0">
             <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-text-muted mb-1">
