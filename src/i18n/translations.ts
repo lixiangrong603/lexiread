@@ -318,7 +318,7 @@ export const translations: TranslationDict = {
   'retranscribe.language': { en: 'Language', zh: '语言' },
   'retranscribe.engine': { en: 'Engine', zh: '引擎' },
   'retranscribe.auto': { en: 'Auto (local first, then Azure)', zh: '自动（本地优先，然后 Azure）' },
-  'retranscribe.local': { en: 'Local (faster-whisper / whisper.cpp)', zh: '本地（faster-whisper / whisper.cpp）' },
+  'retranscribe.local': { en: 'Local (whisper.cpp)', zh: '本地（whisper.cpp）' },
   'retranscribe.azure': { en: 'Azure Speech', zh: 'Azure 语音' },
   'retranscribe.cancel': { en: 'Cancel', zh: '取消' },
   'retranscribe.transcribe': { en: 'Transcribe', zh: '转录' },

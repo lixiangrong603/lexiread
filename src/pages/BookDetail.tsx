@@ -3,7 +3,6 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { useLanguage } from '../context/LanguageContext';
 import { PageWrapper } from '../components/layout/PageWrapper';
-import { TextReader } from '../components/reader/TextReader';
 import { DocumentReader } from '../components/reader/DocumentReader';
 import { PdfLayoutReader } from '../components/reader/PdfLayoutReader';
 import { SavedVocabLookupPanel, getLookupPanelPosition } from '../components/reader/SavedVocabLookupPanel';
@@ -157,7 +156,7 @@ export default function BookDetail() {
     ['notes', t('book.notes')],
   ] as const, [t]);
 
-  const canJumpToCollectedWord = book?.sourceType === 'imported';
+  const canJumpToCollectedWord = true;
   const jumpTargetVocab: JumpTarget | null = useMemo(() => {
     if (jumpToVocabId) {
       return bookVocab.find((entry) => entry.id === jumpToVocabId) ?? null;
@@ -324,7 +323,7 @@ export default function BookDetail() {
                 setJumpToNoteId(null);
               }}
             />
-          ) : book.sourceType === 'imported' ? (
+          ) : (
             <DocumentReader
               book={book}
               savedVocab={bookVocab}
@@ -341,11 +340,6 @@ export default function BookDetail() {
                 setJumpToTranslationId(null);
                 setJumpToNoteId(null);
               }}
-            />
-          ) : (
-            <TextReader
-              book={book}
-              onSaveVocab={(entry) => dispatch({ type: 'ADD_VOCAB', payload: entry })}
             />
           )}
         </div>

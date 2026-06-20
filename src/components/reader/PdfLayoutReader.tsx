@@ -111,7 +111,7 @@ function findJumpTargetHighlight(container: HTMLElement, entry: JumpTarget) {
     return { element: prefixMatch, kind: 'sentence' as const };
   }
 
-  const anchorTokens = sentenceKey.match(/[\p{L}\p{N}'’-]+/gu) ?? [];
+  const anchorTokens: string[] = sentenceKey.match(/[\p{L}\p{N}'’-]+/gu) ?? [];
   const anchorToken = anchorTokens.find((token) => token.length >= 4) ?? anchorTokens[0] ?? '';
   if (!anchorToken) {
     return null;

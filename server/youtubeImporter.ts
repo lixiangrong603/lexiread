@@ -1,10 +1,25 @@
 import { YtDlp } from 'ytdlp-nodejs';
 import { mkdir, readdir, readFile, copyFile, rm } from 'fs/promises';
 import path from 'path';
+import { existsSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { extractAudioFromVideo } from './mediaProcessor';
 
-const ytdlp = new YtDlp();
+function resolveToolPath(dirName: string, toolName: string): string | undefined {
+  const exeName = process.platform === 'win32' ? `${toolName}.exe` : toolName;
+  // Electron packaged: binary is in extraResources/<dir>/
+  const resourcesPath = (process as any).resourcesPath as string | undefined;
+  if (resourcesPath) {
+    const candidate = path.join(resourcesPath, dirName, exeName);
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined; // Let ytdlp-nodejs use its own resolution for dev mode
+}
+
+const ytdlp = new YtDlp({
+  binaryPath: resolveToolPath('yt-dlp', 'yt-dlp'),
+  ffmpegPath: resolveToolPath('ffmpeg', 'ffmpeg'),
+});
 
 export interface YouTubeVideoInfo {
   title: string;

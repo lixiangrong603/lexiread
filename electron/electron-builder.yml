@@ -10,17 +10,19 @@ extraResources:
     to: ffmpeg
   - from: yt-dlp
     to: yt-dlp
-  - from: whisper-models
-    to: whisper-models
   - from: whisper-cpp
     to: whisper-cpp
-  - from: server/faster_whisper_transcribe.py
-    to: server/faster_whisper_transcribe.py
+
+extraFiles:
+  - from: node_modules/jsdom/lib/jsdom/browser
+    to: browser
 
 files:
   - dist/**/*
   - dist-electron/**/*
+  - node_modules/ytdlp-nodejs/**/*
   - node_modules/microsoft-cognitiveservices-speech-sdk/**/*
+  - node_modules/css-tree/**/*
 
 asarUnpack:
   - "**/*.node"

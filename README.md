@@ -9,7 +9,7 @@
 - **文档** — 支持 PDF 和 EPUB 文件，自动提取文本并分页
 - **音频** — 支持 MP3、WAV、OGG、M4A、FLAC，自动语音转文字
 - **视频** — 支持 MP4、WebM、MOV、AVI、MKV，自动提取音频并转文字
-- **在线媒体** — 支持 YouTube、小宇宙，Radio France及其他媒体链接，通过 yt-dlp 自动下载字幕（SRT/VTT 解析）
+- **在线媒体** — 支持 YouTube、小宇宙、Radio France 及其他媒体链接，通过 yt-dlp 自动下载字幕（SRT/VTT 解析）
 
 ### 阅读工具
 
@@ -60,6 +60,8 @@
 │   ├── preload.ts         # 预加载脚本
 │   ├── serverApp.ts       # Express API 服务（全部路由）
 │   ├── paths.ts           # 存储路径解析
+│   ├── paths-types.ts     # 路径类型接口
+│   ├── dom-polyfill.cjs   # PDF 解析所需的 DOM polyfill
 │   └── electron-builder.yml
 ├── server/                # 后端服务（与 Electron 共用）
 │   ├── appStateDb.ts      # SQLite 数据库层
@@ -71,8 +73,9 @@
 │   ├── youtubeImporter.ts # yt-dlp 集成
 │   ├── srtParser.ts       # SRT 字幕解析
 │   ├── vttParser.ts       # VTT 字幕解析
-│   ├── frenchUtils.ts     # 法语文本规范化
-│   └── verbIndex.ts       # 法语动词变位还原
+│   ├── frenchUtils.ts              # 法语文本规范化
+│   ├── verbIndex.ts                # 法语动词变位还原
+│   └── faster_whisper_transcribe.py # Python 转写脚本
 ├── src/                   # React 前端
 │   ├── App.tsx            # 路由与布局
 │   ├── types.ts           # 共享 TypeScript 类型定义
@@ -88,14 +91,14 @@
 │   │   ├── ReviewSession.tsx       # 间隔重复闪卡复习
 │   │   ├── Notebook.tsx            # 阅读笔记总览
 │   │   └── NotebookDetail.tsx      # 单本书笔记与 AI 教练
-│   ├── context/           # React 上下文（AppContext、ThemeContext）
+│   ├── context/           # React 上下文（App、Language、Theme、Toast）
 │   ├── hooks/             # 自定义 hooks（useAudioSync 音频同步）
 │   └── utils/             # 工具函数（highlightUtils、segmentUtils）
 ├── data/                  # 词典文件与动词变位数据
 ├── scripts/
 │   ├── setup-whisper.cjs  # 下载 whisper.cpp 二进制文件与模型
 │   ├── build-electron.cjs # 用 esbuild 构建 Electron 主进程/预加载脚本
-│   └── electron-dev.js    # 开发模式 Electron 启动器
+│   └── electron-dev.cjs   # 开发模式 Electron 启动器
 ├── ffmpeg/                # 打包用的 ffmpeg 二进制文件
 └── yt-dlp/                # 打包用的 yt-dlp 二进制文件
 ```
@@ -107,7 +110,6 @@
 - **Node.js** 18+
 - **ffmpeg** — 音视频导入必须。从 [ffmpeg.org](https://ffmpeg.org/download.html) 下载后放入 `ffmpeg/` 目录，或设置 `FFMPEG_PATH` 环境变量
 - **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** — 用于 YouTube/在线媒体导入。放入 `yt-dlp/` 目录或系统全局安装
-- **Python 3** — 可选，用于 faster-whisper 本地转写
 
 ### 环境搭建
 
@@ -115,16 +117,16 @@
 # 1. 安装依赖
 npm install
 
-# 2. 配置 API 密钥（创建 .env 文件）
+# 2. 配置 API 密钥
+cp .env.example .env
+# 编辑 .env 填入你的密钥
 # DEEPSEEK_API_KEY=你的密钥    # AI 查词、翻译、AI 教练所必需
 # AZURE_SPEECH_KEY=你的密钥    # 可选，用于 Azure 语音转文字
 # AZURE_SPEECH_REGION=区域     # 可选
 
-# 3.（可选）下载 whisper.cpp，启用本地语音转文字
+# 3.（可选）启用本地语音转文字
+# 该脚本会自动下载 whisper.cpp 二进制和 ggml-small.bin 模型（约 465 MB）
 node scripts/setup-whisper.cjs
-
-# 4.（可选）安装 faster-whisper，获得更好的本地转写效果
-pip install faster-whisper
 
 # 5. 启动 Express 开发服务器
 npm run dev
@@ -163,7 +165,7 @@ npm run electron:package
 2. `npm run electron:build-main` — 构建 Electron 主进程/预加载脚本到 `dist-electron/`
 3. `electron-builder` — 将所有内容打包为安装程序
 
-输出位于 `release/` 目录：
+输出位于 `dist-package/` 目录：
 - **Windows**：NSIS 安装程序（`.exe`）
 - **macOS**：DMG 镜像
 - **Linux**：AppImage
@@ -175,7 +177,6 @@ npm run electron:package
 - `ffmpeg/` — ffmpeg 二进制文件
 - `yt-dlp/` — yt-dlp 二进制文件
 - `whisper-cpp/` — whisper.cpp 二进制文件与模型
-- `server/faster_whisper_transcribe.py` — Python 转写脚本
 
 ## API 接口
 

@@ -1,11 +1,27 @@
 import { spawn } from 'child_process';
-import { readFile, rm, mkdir, stat } from 'fs/promises';
+import { mkdir, stat } from 'fs/promises';
 import { createWriteStream, readFileSync } from 'fs';
 import path from 'path';
 import * as sdk from 'microsoft-cognitiveservices-speech-sdk';
-import { randomUUID } from 'crypto';
+
 import https from 'https';
 import type { SupportedLanguage } from '../src/types';
+
+// whisper-cpp-node — lazy-loaded native addon
+let whisperNode: typeof import('whisper-cpp-node') | null = null;
+let whisperNodeLoadAttempted = false;
+
+async function loadWhisperNode(): Promise<typeof import('whisper-cpp-node') | null> {
+  if (whisperNodeLoadAttempted) return whisperNode;
+  whisperNodeLoadAttempted = true;
+  try {
+    whisperNode = await import('whisper-cpp-node');
+    return whisperNode;
+  } catch (e) {
+    console.warn('[whisper-cpp-node] Failed to load native addon:', (e as Error).message);
+    return null;
+  }
+}
 
 export interface TranscriptionWord {
   text: string;
@@ -357,7 +373,22 @@ async function transcribeAzure(
   });
 }
 
-// ── Local whisper.cpp transcription ──
+// ── whisper-cpp-node (primary local backend) ──
+
+export async function checkWhisperCppNodeAvailable(): Promise<boolean> {
+  const mod = await loadWhisperNode();
+  if (!mod) return false;
+
+  // Verify model is available
+  try {
+    await resolveModelPath();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ── Local whisper.cpp CLI transcription (fallback) ──
 
 function parseWhisperTimestamp(timeStr: string): number {
   // "HH:MM:SS,mmm" or "HH:MM:SS.mmm" → ms
@@ -547,155 +578,124 @@ async function transcribeLocal(
   };
 }
 
-// ── faster-whisper (Python bridge) ──
+// ── whisper-cpp-node transcription (Node.js native binding) ──
 
-let resolvedPythonBin: string | null = null;
-let fasterWhisperAvailable: boolean | null = null;
-
-export async function checkFasterWhisperAvailable(): Promise<boolean> {
-  if (fasterWhisperAvailable !== null) return fasterWhisperAvailable;
-
-  const pythonCandidates = ['python', 'python3'];
-  for (const candidate of pythonCandidates) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        // Check both Python and faster-whisper import
-        const proc = spawn(candidate, ['-c', 'import faster_whisper; print("ok")'], { stdio: 'pipe' });
-        let out = '';
-        proc.stdout.on('data', (d: Buffer) => { out += d.toString(); });
-        proc.on('close', (code) => {
-          if (code === 0 && out.includes('ok')) resolve();
-          else reject();
-        });
-        proc.on('error', reject);
-      });
-      resolvedPythonBin = candidate;
-      fasterWhisperAvailable = true;
-      return true;
-    } catch {
-      // try next
-    }
-  }
-  fasterWhisperAvailable = false;
-  return false;
+/**
+ * Convert centiseconds (1/100 s = 10ms) to milliseconds.
+ * whisper-cpp-node token timestamps use centisecond units.
+ */
+function csToMs(cs: number): number {
+  return Math.round(cs * 10);
 }
 
-async function transcribeFasterWhisper(
+async function transcribeWhisperCppNode(
   audioFilePath: string,
   language: SupportedLanguage,
   onProgress?: (progress: TranscriptionProgress) => void,
 ): Promise<TranscriptionResult> {
-  const python = resolvedPythonBin ?? 'python';
-  // Resolve script relative to project root (works in both dev and bundled Electron)
-  let scriptPath = path.join(process.cwd(), 'server', 'faster_whisper_transcribe.py');
-  try {
-    await readFile(scriptPath);
-  } catch {
-    // Fallback: try resourcesPath for packaged Electron
-    const rp = getResourcesPath();
-    if (rp) {
-      scriptPath = path.join(rp, 'server', 'faster_whisper_transcribe.py');
-    }
+  const mod = await loadWhisperNode();
+  if (!mod) {
+    throw new Error('whisper-cpp-node native addon is not available.');
   }
+
+  const modelPath = await resolveModelPath();
   const lang = mapLanguageLocal(language);
 
-  // Resolve model dir (same logic as script path)
-  let modelDir = path.join(process.cwd(), 'whisper-models');
-  try {
-    await stat(modelDir);
-  } catch {
-    // Fallback: try resourcesPath for packaged Electron
-    const rp = getResourcesPath();
-    if (rp) {
-      modelDir = path.join(rp, 'whisper-models');
-    }
-  }
-
-  const args = [
-    scriptPath,
-    audioFilePath,
-    '--language', lang,
-    '--model', 'small',
-    '--model-dir', modelDir,
-    '--device', 'cpu',
-    '--compute-type', 'int8',
-  ];
-
-  // Bias simplified Chinese
-  if (lang === 'zh') {
-    args.push('--prompt', '以下是简体中文普通话的转录内容。请使用简体中文输出，避免使用繁体字。');
-  }
-
-  console.log(`[faster-whisper] Command: ${python} ${args.join(' ')}`);
-
+  console.log(`[whisper-cpp-node] Loading model: ${modelPath}`);
   if (onProgress) onProgress({ wordCount: 0, estimatedProgress: 0 });
 
-  return new Promise((resolve, reject) => {
-    const proc = spawn(python, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    let stderr = '';
-    let stdout = '';
+  const ctx = mod.createWhisperContext({
+    model: modelPath,
+    use_gpu: true,
+    no_prints: false,
+  });
 
-    proc.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
+  console.log(`[whisper-cpp-node] System info: ${ctx.getSystemInfo()}`);
 
-    proc.stderr.on('data', (chunk: Buffer) => {
-      const text = chunk.toString();
-      stderr += text;
+  try {
+    const options: import('whisper-cpp-node').TranscribeOptionsFile = {
+      fname_inp: audioFilePath,
+      language: lang === 'auto' ? undefined : lang,
+      detect_language: lang === 'auto',
+      token_timestamps: true,
+      vad: true,
+      print_progress: false,
+      no_timestamps: false,
+      progress_callback: (progress: number) => {
+        if (onProgress) {
+          onProgress({ wordCount: 0, estimatedProgress: progress / 100 });
+        }
+      },
+      on_new_segment: (segment) => {
+        if (onProgress) {
+          const tokens = segment.text.match(/[\p{L}\p{N}'-]+/gu);
+          onProgress({
+            wordCount: tokens ? tokens.length : 0,
+            estimatedProgress: 0,
+          });
+        }
+      },
+    };
 
-      // Parse progress JSON lines
-      for (const line of text.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('{')) continue;
-        try {
-          const msg = JSON.parse(trimmed);
-          if (msg.type === 'progress' && onProgress) {
-            onProgress({
-              wordCount: msg.wordCount ?? 0,
-              estimatedProgress: msg.estimatedProgress ?? 0,
-            });
+    if (lang === 'zh') {
+      (options as unknown as Record<string, unknown>).prompt =
+        '以下是简体中文普通话的转录内容。请使用简体中文输出，避免使用繁体字。';
+    }
+
+    console.log(`[whisper-cpp-node] Starting transcription (lang=${lang})...`);
+    const result = await mod.transcribeAsync(ctx, options);
+
+    console.log(`[whisper-cpp-node] Done: ${result.segments.length} segments, detected=${result.language ?? 'N/A'}`);
+
+    // Convert segments to our format
+    const words: TranscriptionWord[] = [];
+    const segmentsOut: TranscriptionSegment[] = [];
+
+    for (const seg of result.segments) {
+      const segText = seg.text.trim();
+      if (!segText) continue;
+
+      const fromMs = parseWhisperTimestamp(seg.start);
+      const toMs = parseWhisperTimestamp(seg.end);
+      segmentsOut.push({ text: segText, startMs: fromMs, endMs: toMs });
+
+      // Use token-level timestamps when available (DTW-aligned for accuracy)
+      if (seg.tokens && seg.tokens.length > 0) {
+        for (const tok of seg.tokens) {
+          const tokText = tok.text.trim();
+          if (!tokText) continue;
+          // Prefer DTW timestamps; fall back to t0/t1
+          const tMs = tok.t_dtw > 0 ? csToMs(tok.t_dtw) : csToMs(tok.t0);
+          const endMs = tok.t1 > 0
+            ? csToMs(tok.t1)
+            : tMs + Math.max(50, Math.round(tokText.length * 80));
+          words.push({ text: tokText, startMs: tMs, endMs });
+        }
+      } else {
+        // Fallback: approximate word positions from segment text
+        const segDurMs = toMs - fromMs;
+        const tokens = segText.match(/[\p{L}\p{N}'-]+/gu);
+        if (tokens) {
+          const totalChars = tokens.reduce((s, t) => s + t.length, 0) || tokens.length;
+          let cursorMs = fromMs;
+          for (const token of tokens) {
+            const dur = Math.max(1, Math.round((segDurMs * token.length) / totalChars));
+            words.push({ text: token, startMs: cursorMs, endMs: cursorMs + dur });
+            cursorMs += dur;
           }
-        } catch {
-          // Not JSON, could be a log line
         }
       }
-    });
+    }
 
-    proc.on('close', (code) => {
-      if (code !== 0) {
-        console.error(`[faster-whisper] Failed with code ${code}: ${stderr.slice(-500)}`);
-        reject(new Error(stderr.slice(-500) || `faster-whisper exited with code ${code}`));
-        return;
-      }
+    const fullText = segmentsOut.map(s => s.text).join(' ');
+    const durationMs = words.length > 0 ? words[words.length - 1].endMs : 0;
 
-      try {
-        const result = JSON.parse(stdout.trim()) as {
-          fullText: string;
-          durationMs: number;
-          words: TranscriptionWord[];
-          segments?: TranscriptionSegment[];
-        };
-        if (onProgress) onProgress({ wordCount: result.words.length, estimatedProgress: 1 });
-        resolve({
-          fullText: result.fullText,
-          durationMs: result.durationMs,
-          words: result.words,
-          segments: result.segments ?? buildSegmentsFromWords(result.words),
-        });
-      } catch (err) {
-        reject(new Error(`Failed to parse faster-whisper output (len=${stdout.length}): ${stdout.slice(-200)}`));
-      }
-    });
+    if (onProgress) onProgress({ wordCount: words.length, estimatedProgress: 1 });
 
-    proc.on('error', (err) => {
-      console.error(`[faster-whisper] Spawn error:`, err.message);
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        reject(new Error('Python not found. Install Python 3 and faster-whisper.'));
-      } else {
-        reject(err);
-      }
-    });
-  });
+    return { fullText, durationMs, words, segments: segmentsOut };
+  } finally {
+   ctx.free();
+  }
 }
 
 // ── Main API ──
@@ -740,15 +740,17 @@ export async function transcribeAudioFile(
   const useLocal = backend === 'local' || backend === 'auto';
 
   if (!useAzure && useLocal) {
-    const fwOk = await checkFasterWhisperAvailable();
-    if (fwOk) {
-      console.log(`[Transcription] Using faster-whisper (lang=${language})`);
-      return transcribeFasterWhisper(audioFilePath, language, onProgress);
+    // 1st choice: whisper-cpp-node (native Node.js binding — fastest, no external deps)
+    const nodeOk = await checkWhisperCppNodeAvailable();
+    if (nodeOk) {
+      console.log(`[Transcription] Using whisper-cpp-node (lang=${language})`);
+      return transcribeWhisperCppNode(audioFilePath, language, onProgress);
     }
 
+    // 2nd choice: whisper-cli (bundled binary fallback)
     const whisperOk = await checkWhisperAvailable();
     if (whisperOk) {
-      console.log(`[Transcription] Using local whisper.cpp (lang=${language})`);
+      console.log(`[Transcription] Using whisper.cpp CLI (lang=${language})`);
       return transcribeLocal(audioFilePath, language, onProgress);
     }
   }
@@ -767,6 +769,8 @@ export async function transcribeAudioFile(
 
   throw new Error(
     'No transcription backend available. ' +
-    'Install faster-whisper (pip install faster-whisper), set up whisper.cpp, or provide Azure Speech credentials.',
+    'The whisper.cpp model is not downloaded. ' +
+    'Please ensure the model file is available in whisper-cpp/models/, ' +
+    'or provide Azure Speech credentials.',
   );
 }

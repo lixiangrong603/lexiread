@@ -626,6 +626,11 @@ html.dark {
     text-decoration-color: #a52820;
   }
 
+  .sentence-selection-pending {
+    background: color-mix(in srgb, #f3d9a1 42%, transparent);
+    box-shadow: inset 0 -0.08em 0 color-mix(in srgb, #d4a03b 72%, transparent);
+  }
+
   .sentence-highlight-jump {
     background: transparent;
     text-decoration-color: #8f1d16;

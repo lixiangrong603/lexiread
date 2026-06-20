@@ -829,10 +829,22 @@ export class AppStateDatabase {
   }
 }
 
+function repairMojibake(str: string): string {
+  if (!str || !/[^\x00-\x7F]/.test(str)) return str;
+  try {
+    const buf = Buffer.from(str, 'latin1');
+    const decoded = buf.toString('utf8');
+    if (decoded !== str && !decoded.includes('�')) {
+      return decoded;
+    }
+  } catch { /* keep original */ }
+  return str;
+}
+
 function mapBookRow(row: Record<string, unknown>): Book {
   return {
     id: String(row.id),
-    title: String(row.title),
+    title: repairMojibake(String(row.title)),
     author: String(row.author),
     language: row.language === 'FR' || row.language === 'ZH' || row.language === 'auto' ? row.language : 'EN',
     totalPages: Number(row.total_pages),
@@ -840,7 +852,7 @@ function mapBookRow(row: Record<string, unknown>): Book {
     status: row.status === 'finished' || row.status === 'paused' ? row.status : 'reading',
     coverColor: String(row.cover_color),
     sourceType: row.source_type === 'imported' ? 'imported' : row.source_type === 'manual' ? 'manual' : undefined,
-    contentType: row.content_type === 'PDF' || row.content_type === 'EPUB' || row.content_type === 'AUDIO' || row.content_type === 'VIDEO' ? row.content_type as Book['contentType'] : undefined,
+    contentType: row.content_type === 'PDF' || row.content_type === 'EPUB' || row.content_type === 'AUDIO' || row.content_type === 'VIDEO' || row.content_type === 'TEXT' ? row.content_type as Book['contentType'] : undefined,
     collection: row.collection ? String(row.collection) : undefined,
     sourceFileName: row.source_file_name ? String(row.source_file_name) : undefined,
     sourceUrl: row.source_url ? String(row.source_url) : undefined,

@@ -36,7 +36,10 @@ interface DocumentReaderProps {
 function buildSentenceHighlightMap(savedTranslations: TranslatedSentence[]): Map<string, TranslatedSentence> {
   const map = new Map<string, TranslatedSentence>();
   for (const entry of savedTranslations) {
-    map.set(entry.text.normalize('NFC').toLowerCase(), entry);
+    const key = buildSentenceHighlightKey(entry.text);
+    if (key) {
+      map.set(key, entry);
+    }
   }
   return map;
 }
@@ -197,14 +200,8 @@ function findJumpTargetHighlight(container: HTMLElement, entry: JumpTarget) {
   }
 
   const sentenceNodes = Array.from(container.querySelectorAll<HTMLElement>('[data-sentence-text]'));
-  console.log('[jumpToSentence] searchKey:', JSON.stringify(sentenceKey), 'nodesInPage:', sentenceNodes.length);
-  if (sentenceNodes.length > 0) {
-    console.log('[jumpToSentence] availableKeys:', sentenceNodes.map(n => JSON.stringify(n.dataset.sentenceText)));
-  }
   const sentenceTarget = sentenceNodes.find((node) => node.dataset.sentenceAnchor === 'true' && node.dataset.sentenceText === sentenceKey)
     ?? sentenceNodes.find((node) => node.dataset.sentenceText === sentenceKey);
-
-  console.log('[jumpToSentence] found:', !!sentenceTarget);
   return sentenceTarget ? { element: sentenceTarget, kind: 'sentence' as const } : null;
 }
 
@@ -221,7 +218,7 @@ function tokenizeParagraphCombined(
   const sentenceParts = sentenceRegex ? normalizedText.split(sentenceRegex) : [normalizedText];
   return sentenceParts.flatMap<React.ReactNode>((part, i) => {
     if (!part) return [];
-    const sentenceEntry = sentenceMap.get(part.toLowerCase().normalize('NFC'));
+    const sentenceEntry = sentenceMap.get(buildSentenceHighlightKey(part));
     if (sentenceEntry) {
       return tokenizeSentenceParagraph(
         part,
@@ -460,7 +457,6 @@ function renderAudioParagraph(
             key={`note_${group.notes.map(n => n.id).join('_')}_${elements.length}_${segBuf.length}`}
             className="reflection-inline cursor-pointer"
             onClickCapture={(e) => {
-              console.log('[audio note span] onClickCapture fired, target:', (e.target as HTMLElement).tagName, 'currentTarget class:', (e.currentTarget as HTMLElement).className);
               e.stopPropagation();
               onNoteClick(e.currentTarget as HTMLElement);
             }}
@@ -484,7 +480,6 @@ function renderAudioParagraph(
             key={`note_${group.notes.map(n => n.id).join('_')}_${elements.length}`}
             className="reflection-inline cursor-pointer"
             onClickCapture={(e) => {
-              console.log('[audio note span] onClickCapture fired, target:', (e.target as HTMLElement).tagName, 'currentTarget class:', (e.currentTarget as HTMLElement).className);
               e.stopPropagation();
               onNoteClick(e.currentTarget as HTMLElement);
             }}
@@ -1138,14 +1133,12 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     }
 
     const targetPageIndex = content.pages.findIndex((page) => page.pageNumber === jumpToVocab.pageNumber);
-    console.log('[jumpToSentence] targetPage=', jumpToVocab.pageNumber, 'targetIndex=', targetPageIndex, 'currentIndex=', pageIndex, 'totalPages=', content.pages.length);
     if (targetPageIndex < 0) {
       onJumpToVocabHandled?.();
       return;
     }
 
     if (pageIndex !== targetPageIndex) {
-      console.log('[jumpToSentence] navigating to page', targetPageIndex);
       updateProgress(targetPageIndex);
       return;
     }
@@ -1181,20 +1174,29 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
   // Apply DOM-based highlights for rich HTML pages
   const handleHtmlWordClick = useCallback((entry: VocabEntry, rect: DOMRect) => {
     setVocabClick({ entry, panelTop: rect.bottom + 4, panelLeft: rect.left });
+    setSentenceClick(null);
+    setNoteClick(null);
   }, []);
 
   const handleHtmlSentenceClick = useCallback((entry: TranslatedSentence, rect: DOMRect) => {
     setSentenceClick({ entry, top: rect.bottom + 4, left: rect.left });
+    setVocabClick(null);
+    setNoteClick(null);
   }, []);
 
   const handleHtmlNoteClick = useCallback((notes: ReadingNote[], element: HTMLElement) => {
     const rect = element.getBoundingClientRect();
     setNoteClick({ notes, top: rect.bottom + 4, left: rect.left });
+    setVocabClick(null);
+    setSentenceClick(null);
   }, []);
 
   useEffect(() => {
     const article = articleRef.current;
     if (!article || !activePage?.html) return;
+
+    const sanitizedHtml = DOMPurify.sanitize(activePage.html).normalize('NFC');
+    article.innerHTML = sanitizedHtml;
 
     const raf = requestAnimationFrame(() => {
       applyHtmlHighlights(
@@ -1202,8 +1204,8 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
         vocabHighlightMap,
         highlightRegex,
         sentenceHighlightMap,
-        sentenceHighlightRegex,
         savedNotes,
+        sentenceSelection?.pageNumber === activePage.pageNumber ? sentenceSelection.text : null,
         handleHtmlWordClick,
         handleHtmlSentenceClick,
         handleHtmlNoteClick,
@@ -1211,7 +1213,7 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [activePage, vocabHighlightMap, highlightRegex, sentenceHighlightMap, sentenceHighlightRegex, savedNotes, handleHtmlWordClick, handleHtmlSentenceClick, handleHtmlNoteClick]);
+  }, [activePage, vocabHighlightMap, highlightRegex, sentenceHighlightMap, savedNotes, sentenceSelection, handleHtmlWordClick, handleHtmlSentenceClick, handleHtmlNoteClick]);
 
   const persistBookmarks = async (nextBookmarks: ReaderBookmark[], previousBookmarks: ReaderBookmark[]) => {
     setBookmarkSyncError('');
@@ -1378,14 +1380,11 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
 
   const handleNoteClick = useCallback((target: HTMLElement) => {
     const normTargetText = (target.textContent ?? '').normalize('NFC');
-    console.log('[handleNoteClick] target:', target.tagName, target.className, 'textContent:', normTargetText.slice(0, 80));
-    console.log('[handleNoteClick] pageNotes count:', pageNotes.length, 'pageNotes:', pageNotes.map(n => ({ id: n.id, quotedText: n.quotedText?.slice(0, 40), pageNumber: n.pageNumber })));
     const notes = pageNotes.filter(n => {
       if (!n.quotedText) return false;
       const normQuoted = n.quotedText.normalize('NFC');
       return normTargetText.includes(normQuoted) || normQuoted.includes(normTargetText);
     });
-    console.log('[handleNoteClick] matched notes:', notes.length);
     if (notes.length === 0) return;
     setVocabClick(null);
     setSentenceClick(null);
@@ -1905,7 +1904,6 @@ export function DocumentReader({ book, savedVocab, savedTranslations, savedNotes
                 onMouseUp={handleSelection}
                 className="reader-body max-w-4xl mx-auto font-serif text-text-primary selection:bg-accent selection:text-white"
                 style={{ fontSize: `${readerFontSize}rem`, lineHeight: readerLineHeight }}
-                dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(activePage.html).normalize('NFC') }}
               />
             ) : (
               <article

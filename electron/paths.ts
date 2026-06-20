@@ -66,8 +66,9 @@ export function resolveStoragePaths(): ResolvedPaths {
     };
   }
 
-  // Development: everything is relative to project root
-  const projectRoot = path.join(__dirname, '..', '..');
+  // Development: everything is relative to project root.
+  // __dirname is dist-electron/ (esbuild outdir), one level up is project root.
+  const projectRoot = path.join(__dirname, '..');
   const dataDir = path.join(projectRoot, 'data');
   const dictionaries = buildDictionaryConfigs(dataDir);
   return {

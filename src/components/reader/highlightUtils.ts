@@ -19,6 +19,15 @@ export function normalizeChar(ch: string) {
   return SMART_CHAR_MAP[ch] ?? ch;
 }
 
+/** Apply 1:1 smart-character → ASCII replacements so positions stay aligned. */
+export function normalizeSmartChars(text: string): string {
+  let result = text;
+  for (const [re, replacement] of SMART_CHAR_REPLACERS) {
+    result = result.replace(re, replacement);
+  }
+  return result;
+}
+
 export function sanitizeHighlightTerm(term: string) {
   let result = term;
   for (const [re, replacement] of SMART_CHAR_REPLACERS) {

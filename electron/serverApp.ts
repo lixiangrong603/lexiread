@@ -3,6 +3,18 @@ import { mkdir, readFile, rename, rm, stat } from 'fs/promises';
 import { mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
+
+function repairMojibake(str: string): string {
+  if (!str || !/[^\x00-\x7F]/.test(str)) return str;
+  try {
+    const buf = Buffer.from(str, 'latin1');
+    const decoded = buf.toString('utf8');
+    if (decoded !== str && !decoded.includes('�')) {
+      return decoded;
+    }
+  } catch { /* keep original */ }
+  return str;
+}
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
@@ -16,7 +28,7 @@ import { pickCoverColor, isValidCoachPersonality } from '../src/types';
 import { syncSegmentsToText } from '../src/utils/segmentUtils';
 import { DEEPSEEK_MODELS, COACH_PERSONALITIES, type Book, type ReaderBookmark, type ReaderTocEntry, type VocabEntry, type ReviewResult, type ParsedBookContent, type ReadingNote, type AiConversation, type CoachPersonality } from '../src/types';
 import { getMediaType, MIME_TYPES, AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, extractAudioFromVideo, convertToWav, checkFfmpegAvailable } from '../server/mediaProcessor';
-import { transcribeAudioFile, checkFasterWhisperAvailable, checkWhisperAvailable } from '../server/transcriptionService';
+import { transcribeAudioFile, checkWhisperCppNodeAvailable, checkWhisperAvailable } from '../server/transcriptionService';
 import type { TranscriptionProgress } from '../server/transcriptionService';
 import { srtToTranscriptionWords } from '../server/srtParser';
 import { checkYtDlpAvailable, downloadYouTubeContent, downloadSubtitlesOnly, getVideoInfo, isValidMediaUrl } from '../server/youtubeImporter';
@@ -164,7 +176,7 @@ function createImportedBook(parsed: {
   const now = new Date().toISOString();
   return {
     id: parsed.id,
-    title: parsed.title,
+    title: repairMojibake(parsed.title),
     author: parsed.author,
     language: parsed.language,
     totalPages: parsed.pages.length,
@@ -327,16 +339,16 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
     try {
       const credentials = getAzureSpeechCredentials();
       const backend = task.backend ?? 'auto';
-      const fwOk = backend !== 'azure' ? await checkFasterWhisperAvailable() : false;
+      const nodeOk = backend !== 'azure' ? await checkWhisperCppNodeAvailable() : false;
       const whisperOk = backend !== 'azure' ? await checkWhisperAvailable() : false;
       const azureOk = !!(credentials.key && credentials.region);
-      if (!fwOk && !whisperOk && !azureOk) {
+      if (!nodeOk && !whisperOk && !azureOk) {
         const failedBook = createImportedBook({
           id: bookId, title, author, language, contentType,
           sourceFileName: title + extension,
           pages: [],
           importStatus: 'failed',
-          importError: 'No transcription backend available. Install faster-whisper (pip install faster-whisper) or configure Azure Speech credentials in Settings.',
+          importError: 'No transcription backend available. Download the whisper model or configure Azure Speech credentials in Settings.',
         });
         await db.persistImportedBook(failedBook);
         return;
@@ -961,12 +973,17 @@ export function createExpressApp(paths: ResolvedPaths, devMiddleware?: express.R
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
           },
+          signal: AbortSignal.timeout(30000),
         });
         if (!response.ok) {
           return res.status(400).json({ error: `Failed to fetch the web page (HTTP ${response.status}).` });
         }
         html = await response.text();
-      } catch {
+      } catch (err: unknown) {
+        const name = (err as Error)?.name;
+        if (name === 'TimeoutError' || name === 'AbortError') {
+          return res.status(400).json({ error: 'Connection timed out. The server may be slow or unreachable from your network. Try again or use a different URL.' });
+        }
         return res.status(400).json({ error: 'Failed to fetch the web page. Please check the URL and your internet connection.' });
       }
 
@@ -1417,7 +1434,26 @@ ${textToAnalyze}`;
 
   app.get('/api/books/:id/content', async (req, res) => {
     try {
-      const content = await storage.readParsedContent(req.params.id);
+      let content: ParsedBookContent;
+      try {
+        content = await storage.readParsedContent(req.params.id);
+      } catch {
+        // Manual books have no persisted content — return an empty page for editing
+        const books = (await db.readPersistedAppState()).books;
+        const meta = books.find((b) => b.id === req.params.id);
+        content = {
+          id: req.params.id,
+          title: meta?.title || 'Untitled',
+          author: meta?.author || 'Unknown author',
+          language: (meta?.language as 'EN' | 'FR' | 'ZH' | 'auto') || 'auto',
+          contentType: 'TEXT',
+          sourceFileName: '',
+          pages: [{ pageNumber: 1, label: 'Page 1', text: '', startOffset: 0, endOffset: 0 }],
+          toc: [],
+          bookmarks: [],
+          extractedAt: new Date().toISOString(),
+        };
+      }
       const books = (await db.readPersistedAppState()).books;
       const meta = books.find((b) => b.id === req.params.id);
 

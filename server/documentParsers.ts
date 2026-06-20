@@ -16,7 +16,7 @@ function normalizeWhitespace(input: string) {
   return input
     .normalize('NFC')
     .replace(/\r/g, '')
-    .replace(/\u00a0/g, ' ')
+    .replace(/ /g, ' ')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -30,14 +30,134 @@ function normalizeReadableText(input: string) {
     .join('\n\n');
 }
 
+const HTML_ENTITY_MAP: Record<string, string> = {
+  // Basic
+  '&nbsp;': ' ',
+  '&amp;': '&',
+  '&quot;': '"',
+  '&apos;': "'",
+  '&lt;': '<',
+  '&gt;': '>',
+  // Curly quotes
+  '&rsquo;': '’',
+  '&lsquo;': '‘',
+  '&rdquo;': '”',
+  '&ldquo;': '“',
+  '&sbquo;': '‚',
+  '&bdquo;': '„',
+  // Dashes
+  '&mdash;': '—',
+  '&ndash;': '–',
+  // Punctuation
+  '&hellip;': '…',
+  '&laquo;': '«',
+  '&raquo;': '»',
+  '&lsaquo;': '‹',
+  '&rsaquo;': '›',
+  '&iexcl;': '¡',
+  '&iquest;': '¿',
+  // Accented lowercase
+  '&eacute;': 'é',
+  '&egrave;': 'è',
+  '&ecirc;': 'ê',
+  '&euml;': 'ë',
+  '&agrave;': 'à',
+  '&acirc;': 'â',
+  '&auml;': 'ä',
+  '&aring;': 'å',
+  '&aelig;': 'æ',
+  '&ocirc;': 'ô',
+  '&ouml;': 'ö',
+  '&oelig;': 'œ',
+  '&ugrave;': 'ù',
+  '&ucirc;': 'û',
+  '&uuml;': 'ü',
+  '&ccedil;': 'ç',
+  '&iuml;': 'ï',
+  '&icirc;': 'î',
+  '&igrave;': 'ì',
+  '&ntilde;': 'ñ',
+  '&otilde;': 'õ',
+  '&atilde;': 'ã',
+  '&yuml;': 'ÿ',
+  '&eth;': 'ð',
+  '&thorn;': 'þ',
+  '&szlig;': 'ß',
+  // Accented uppercase
+  '&Eacute;': 'É',
+  '&Egrave;': 'È',
+  '&Ecirc;': 'Ê',
+  '&Euml;': 'Ë',
+  '&Agrave;': 'À',
+  '&Acirc;': 'Â',
+  '&Auml;': 'Ä',
+  '&Aring;': 'Å',
+  '&AElig;': 'Æ',
+  '&Ocirc;': 'Ô',
+  '&Ouml;': 'Ö',
+  '&OElig;': 'Œ',
+  '&Ugrave;': 'Ù',
+  '&Ucirc;': 'Û',
+  '&Uuml;': 'Ü',
+  '&Ccedil;': 'Ç',
+  '&Ntilde;': 'Ñ',
+  '&ETH;': 'Ð',
+  '&THORN;': 'Þ',
+  '&Igrave;': 'Ì',
+  '&Icirc;': 'Î',
+  '&Iuml;': 'Ï',
+  // Symbols
+  '&copy;': '©',
+  '&reg;': '®',
+  '&trade;': '™',
+  '&euro;': '€',
+  '&pound;': '£',
+  '&yen;': '¥',
+  '&cent;': '¢',
+  '&sect;': '§',
+  '&deg;': '°',
+  '&micro;': 'µ',
+  '&para;': '¶',
+  '&middot;': '·',
+  '&bull;': '•',
+  '&dagger;': '†',
+  '&Dagger;': '‡',
+  '&loz;': '◊',
+  // Math
+  '&times;': '×',
+  '&divide;': '÷',
+  '&plusmn;': '±',
+  '&frac14;': '¼',
+  '&frac12;': '½',
+  '&frac34;': '¾',
+  '&sup1;': '¹',
+  '&sup2;': '²',
+  '&sup3;': '³',
+  '&ne;': '≠',
+  '&le;': '≤',
+  '&ge;': '≥',
+  // Spacing
+  '&ensp;': ' ',
+  '&emsp;': ' ',
+  '&thinsp;': ' ',
+  '&shy;': '­',
+  '&zwnj;': '‌',
+  '&zwj;': '‍',
+  '&lrm;': '‎',
+  '&rlm;': '‏',
+};
+
 function decodeHtmlEntities(input: string) {
   return input
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>');
+    .replace(/&[a-zA-Z]+;/g, (match) => HTML_ENTITY_MAP[match] ?? HTML_ENTITY_MAP[match.toLowerCase()] ?? match)
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return cp > 0 ? String.fromCodePoint(cp) : String.fromCharCode(cp);
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return cp > 0 ? String.fromCodePoint(cp) : String.fromCharCode(cp);
+    });
 }
 
 function stripHtml(html: string) {
@@ -142,6 +262,18 @@ function inferTitle(fileName: string) {
   return path.basename(fileName, path.extname(fileName)).replace(/_+/g, ' ').trim();
 }
 
+function repairMojibake(str: string): string {
+  if (!str || !/[^\x00-\x7F]/.test(str)) return str;
+  try {
+    const buf = Buffer.from(str, 'latin1');
+    const decoded = buf.toString('utf8');
+    if (decoded !== str && !decoded.includes('�')) {
+      return decoded;
+    }
+  } catch { /* keep original */ }
+  return str;
+}
+
 function normalizeHref(input: string | undefined) {
   return (input || '')
     .replace(/\\/g, '/')
@@ -220,7 +352,7 @@ export async function parseImportedDocument(options: {
 
       return {
         id: bookId,
-        title: info?.info?.Title?.trim() || inferTitle(fileName),
+        title: repairMojibake(info?.info?.Title?.trim() || inferTitle(fileName)),
         author: info?.info?.Author?.trim() || 'Unknown author',
         language,
         contentType,
@@ -803,6 +935,58 @@ export async function parseDocxContent(
   };
 }
 
+function extractBodyContentAsHtml(html: string, sourceUrl: string): string {
+  const doc = new JSDOM(html, { url: sourceUrl });
+  const body = doc.window.document.body;
+
+  // Remove non-content elements
+  for (const sel of ['script', 'style', 'noscript', 'nav', 'iframe', 'svg', 'meta', 'link']) {
+    body.querySelectorAll(sel).forEach(el => el.remove());
+  }
+
+  // Remove likely non-content regions by class/id patterns.
+  // Exclude 'header' — too broad; article-header often contains hero images / lede.
+  const noisePatterns = ['sidebar', 'nav', 'footer', 'menu', 'comment', 'advertisement', 'recommend', 'related', 'share'];
+  for (const pattern of noisePatterns) {
+    body.querySelectorAll(`[class*="${pattern}" i], [id*="${pattern}" i]`).forEach(el => el.remove());
+  }
+
+  // Collect text from block-level content elements, avoiding deeply nested duplicates.
+  // Use innerHTML for elements that contain images so <img> tags survive the round-trip.
+  const blocks: string[] = [];
+  const seen = new Set<string>();
+  const contentTags = body.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th');
+
+  for (const el of contentTags) {
+    const text = el.textContent?.trim();
+    if (!text || text.length < 10) continue;
+    const normalized = text.slice(0, 40);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+
+    const tag = el.tagName.toLowerCase();
+    const hasImages = el.querySelectorAll('img').length > 0;
+    const inner = hasImages ? el.innerHTML : text;
+    blocks.push(`<${tag}>${inner}</${tag}>`);
+  }
+
+  // If specific tags yielded nothing, use top-level divs as paragraphs
+  if (blocks.length === 0) {
+    for (const el of body.querySelectorAll('div')) {
+      const text = el.textContent?.trim();
+      if (!text || text.length < 50) continue;
+      const children = el.children.length;
+      if (children <= 3) {
+        const hasImages = el.querySelectorAll('img').length > 0;
+        const inner = hasImages ? el.innerHTML : text;
+        blocks.push(`<p>${inner}</p>`);
+      }
+    }
+  }
+
+  return blocks.length > 0 ? blocks.join('\n') : '';
+}
+
 export function parseWebContent(
   html: string,
   sourceUrl: string,
@@ -813,18 +997,47 @@ export function parseWebContent(
   const reader = new Readability(doc.window.document);
   const article = reader.parse();
 
-  if (!article) {
+  // Try body-based extraction as fallback in parallel
+  const bodyHtml = extractBodyContentAsHtml(html, sourceUrl);
+
+  if (!article && !bodyHtml) {
     throw new Error('Could not extract readable content from this web page.');
   }
 
-  const extractedTitle = article.title?.trim() || title || sourceUrl;
-  const articleHtml = article.content || '';
+  const extractedTitle = article?.title?.trim() || title || sourceUrl;
 
-  if (!articleHtml.trim()) {
+  // Merge: use Readability as base, inject body blocks that Readability missed
+  const articleHtml = article?.content || '';
+  const readabilityText = articleHtml ? stripHtml(articleHtml) : '';
+
+  // Find body blocks whose text isn't already in Readability's output
+  const bodyBlocksDoc = new JSDOM(`<body>${sanitizeHtmlLib(bodyHtml, SANITIZE_OPTIONS)}</body>`);
+  const bodyBlocks = Array.from(bodyBlocksDoc.window.document.body.children);
+  const missingBlocks: string[] = [];
+  for (const el of bodyBlocks) {
+    const text = el.textContent?.trim() || '';
+    if (text.length < 30) continue;
+    if (!readabilityText.includes(text.slice(0, 60))) {
+      missingBlocks.push((el as Element).outerHTML);
+    }
+  }
+
+  let finalHtml: string;
+  if (missingBlocks.length > 0 && articleHtml) {
+    finalHtml = missingBlocks.join('\n') + '\n' + articleHtml;
+  } else if (articleHtml) {
+    finalHtml = articleHtml;
+  } else if (bodyHtml) {
+    finalHtml = bodyHtml;
+  } else {
     throw new Error('No readable text found on this web page.');
   }
 
-  const splitResult = splitHtmlIntoPages(articleHtml, 'Page');
+  if (!finalHtml.trim()) {
+    throw new Error('No readable text found on this web page.');
+  }
+
+  const splitResult = splitHtmlIntoPages(finalHtml, 'Page');
 
   if (splitResult.length === 0) {
     throw new Error('No readable text found on this web page.');
@@ -843,7 +1056,7 @@ export function parseWebContent(
     content: {
       id: `web_${Date.now()}`,
       title: extractedTitle,
-      author: article.byline?.trim() || 'Unknown author',
+      author: article?.byline?.trim() || 'Unknown author',
       language,
       contentType: 'TEXT',
       sourceFileName: sourceUrl,

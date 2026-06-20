@@ -1,5 +1,5 @@
 import type { ReadingNote, TranslatedSentence, VocabEntry } from '../types';
-import { buildSentenceHighlightKey, type SMART_CHAR_MAP as _SMART_CHAR_MAP } from '../components/reader/highlightUtils';
+import { buildSentenceHighlightKey, normalizeSmartChars } from '../components/reader/highlightUtils';
 
 interface TextNodeRef {
   node: Text;
@@ -25,6 +25,39 @@ interface NoteRange {
   notes: ReadingNote[];
 }
 
+interface PendingSentenceRange {
+  start: number;
+  end: number;
+}
+
+function escapeRegex(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildFlexibleWhitespaceRegex(key: string): RegExp | null {
+  if (!key) return null;
+  const escaped = escapeRegex(key).replace(/\s+/g, '\\s+');
+  try {
+    return new RegExp(escaped, 'giu');
+  } catch {
+    return null;
+  }
+}
+
+function findFlexibleRanges(sourceText: string, key: string): Array<{ start: number; end: number }> {
+  const regex = buildFlexibleWhitespaceRegex(key);
+  if (!regex) return [];
+
+  const normalizedSource = normalizeSmartChars(sourceText).normalize('NFC').toLowerCase();
+  const ranges: Array<{ start: number; end: number }> = [];
+  regex.lastIndex = 0;
+  for (const match of normalizedSource.matchAll(regex)) {
+    if (match.index === undefined) continue;
+    ranges.push({ start: match.index, end: match.index + match[0].length });
+  }
+  return ranges;
+}
+
 function buildTextNodeIndex(root: HTMLElement): { refs: TextNodeRef[]; text: string } {
   const refs: TextNodeRef[] = [];
   const parts: string[] = [];
@@ -44,23 +77,27 @@ function buildTextNodeIndex(root: HTMLElement): { refs: TextNodeRef[]; text: str
 
 function findGlobalRanges(
   collapsedText: string,
-  sentenceRegex: RegExp | null,
   sentenceMap: Map<string, TranslatedSentence>,
   notes: ReadingNote[],
-): { sentenceRanges: SentenceRange[]; noteRanges: NoteRange[] } {
+  pendingSentenceText: string | null,
+): { sentenceRanges: SentenceRange[]; noteRanges: NoteRange[]; pendingSentenceRanges: PendingSentenceRange[] } {
   const sentenceRanges: SentenceRange[] = [];
-  if (sentenceRegex) {
-    sentenceRegex.lastIndex = 0;
-    for (const match of collapsedText.matchAll(sentenceRegex)) {
-      const key = match[0].toLowerCase().normalize('NFC');
-      if (sentenceMap.has(key)) {
-        sentenceRanges.push({
-          start: match.index!,
-          end: match.index! + match[0].length,
-          sentenceKey: key,
-        });
-      }
+  for (const sentenceKey of sentenceMap.keys()) {
+    for (const range of findFlexibleRanges(collapsedText, sentenceKey)) {
+      sentenceRanges.push({
+        start: range.start,
+        end: range.end,
+        sentenceKey,
+      });
     }
+  }
+  sentenceRanges.sort((a, b) => a.start - b.start || b.end - a.end);
+
+  const pendingSentenceRanges: PendingSentenceRange[] = [];
+  const pendingSentenceKey = pendingSentenceText ? buildSentenceHighlightKey(pendingSentenceText) : '';
+  if (pendingSentenceKey) {
+    pendingSentenceRanges.push(...findFlexibleRanges(collapsedText, pendingSentenceKey));
+    pendingSentenceRanges.sort((a, b) => a.start - b.start || b.end - a.end);
   }
 
   const noteRanges: NoteRange[] = [];
@@ -70,34 +107,32 @@ function findGlobalRanges(
     if (!quotedText) continue;
     const key = buildSentenceHighlightKey(quotedText);
     if (!key) continue;
-    let searchFrom = 0;
-    while (searchFrom <= collapsedText.length - key.length) {
-      const idx = collapsedText.indexOf(key, searchFrom);
-      if (idx === -1) break;
-      const rangeKey = `${idx}:${idx + key.length}`;
+    for (const range of findFlexibleRanges(collapsedText, key)) {
+      const rangeKey = `${range.start}:${range.end}`;
       const existing = noteGroupMap.get(rangeKey);
       if (existing) {
         if (!existing.notes.some((n) => n.id === note.id)) {
           existing.notes.push(note);
         }
       } else {
-        noteGroupMap.set(rangeKey, { start: idx, end: idx + key.length, notes: [note] });
+        noteGroupMap.set(rangeKey, { start: range.start, end: range.end, notes: [note] });
       }
-      searchFrom = idx + 1;
     }
   }
   for (const range of noteGroupMap.values()) {
     noteRanges.push(range);
   }
-  noteRanges.sort((a, b) => a.start - b.start || a.end - b.end);
+  noteRanges.sort((a, b) => a.start - b.start || b.end - a.end);
 
-  return { sentenceRanges, noteRanges };
+  return { sentenceRanges, noteRanges, pendingSentenceRanges };
 }
 
 function findVocabRanges(text: string, vocabRegex: RegExp | null, vocabMap: Map<string, VocabEntry>): VocabRange[] {
   if (!vocabRegex) return [];
   vocabRegex.lastIndex = 0;
-  const normText = text.normalize('NFC');
+  // Normalize smart chars so vocab regex (built from sanitised terms) can
+  // match DOM text that may contain curly quotes / non-breaking spaces etc.
+  const normText = normalizeSmartChars(text).normalize('NFC');
   const ranges: VocabRange[] = [];
   for (const match of normText.matchAll(vocabRegex)) {
     const word = match[0].toLowerCase().normalize('NFC');
@@ -113,8 +148,8 @@ export function applyHtmlHighlights(
   vocabMap: Map<string, VocabEntry>,
   vocabRegex: RegExp | null,
   sentenceMap: Map<string, TranslatedSentence>,
-  sentenceRegex: RegExp | null,
   notes: ReadingNote[],
+  pendingSentenceText: string | null,
   onWordClick?: (entry: VocabEntry, rect: DOMRect) => void,
   onSentenceClick?: (entry: TranslatedSentence, rect: DOMRect) => void,
   onNoteClick?: (notes: ReadingNote[], element: HTMLElement) => void,
@@ -122,7 +157,12 @@ export function applyHtmlHighlights(
   const { refs, text: collapsedText } = buildTextNodeIndex(root);
   if (refs.length === 0) return;
 
-  const { sentenceRanges, noteRanges } = findGlobalRanges(collapsedText, sentenceRegex, sentenceMap, notes);
+  const { sentenceRanges, noteRanges, pendingSentenceRanges } = findGlobalRanges(
+    collapsedText,
+    sentenceMap,
+    notes,
+    pendingSentenceText,
+  );
 
   for (const ref of refs) {
     const nodeText = ref.node.textContent ?? '';
@@ -147,13 +187,21 @@ export function applyHtmlHighlights(
         notes: r.notes,
       }));
 
-    if (vocabRanges.length === 0 && localSentenceRanges.length === 0 && localNoteRanges.length === 0) continue;
+    const localPendingSentenceRanges = pendingSentenceRanges
+      .filter((r) => r.start < ref.end && r.end > ref.start)
+      .map((r) => ({
+        start: Math.max(r.start, ref.start) - ref.start,
+        end: Math.min(r.end, ref.end) - ref.start,
+      }));
+
+    if (vocabRanges.length === 0 && localSentenceRanges.length === 0 && localNoteRanges.length === 0 && localPendingSentenceRanges.length === 0) continue;
 
     // Collect all non-zero boundaries
     const boundaries = new Set<number>([0, nodeText.length]);
     for (const r of vocabRanges) { boundaries.add(r.start); boundaries.add(r.end); }
     for (const r of localSentenceRanges) { boundaries.add(r.start); boundaries.add(r.end); }
     for (const r of localNoteRanges) { boundaries.add(r.start); boundaries.add(r.end); }
+    for (const r of localPendingSentenceRanges) { boundaries.add(r.start); boundaries.add(r.end); }
 
     const sorted = [...boundaries].sort((a, b) => a - b);
     const fragment = document.createDocumentFragment();
@@ -169,12 +217,17 @@ export function applyHtmlHighlights(
       const activeVocab = vocabRanges.find((r) => segStart >= r.start && segEnd <= r.end) ?? null;
       const activeSentence = localSentenceRanges.find((r) => segStart >= r.start && segEnd <= r.end) ?? null;
       const activeNotes = localNoteRanges.filter((r) => r.start < segEnd && r.end > segStart);
+      const activePendingSentence = localPendingSentenceRanges.some((r) => r.start < segEnd && r.end > segStart);
 
-      if (!activeVocab && !activeSentence && activeNotes.length === 0) {
+      if (!activeVocab && !activeSentence && activeNotes.length === 0 && !activePendingSentence) {
         fragment.appendChild(document.createTextNode(segText));
       } else {
         const wrapper = document.createElement('span');
         wrapper.textContent = segText;
+
+        if (activePendingSentence) {
+          wrapper.classList.add('sentence-selection-pending');
+        }
 
         if (activeVocab) {
           wrapper.classList.add('vocab-highlight');
@@ -202,10 +255,12 @@ export function applyHtmlHighlights(
 
         for (const nr of activeNotes) {
           wrapper.classList.add('reflection-inline');
-          wrapper.addEventListener('click', (e) => {
+          const noteHandler = (e: Event) => {
             e.stopPropagation();
+            e.stopImmediatePropagation();
             if (onNoteClick) onNoteClick(nr.notes, wrapper);
-          });
+          };
+          wrapper.addEventListener('click', noteHandler, true);
         }
 
         fragment.appendChild(wrapper);

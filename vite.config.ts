@@ -4,8 +4,6 @@ import path from 'path';
 import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
-  const isElectronDev = process.env.ELECTRON_DEV === '1';
-
   return {
     plugins: [react(), tailwindcss()],
     resolve: {
@@ -14,14 +12,17 @@ export default defineConfig(() => {
       },
     },
     server: {
+      host: '127.0.0.1',
+      port: 5173,
+      strictPort: true,
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
-      proxy: isElectronDev ? {
+      proxy: {
         '/api': {
           target: 'http://127.0.0.1:3010',
           changeOrigin: true,
         },
-      } : undefined,
+      },
     },
   };
 });

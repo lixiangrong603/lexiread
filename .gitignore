@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+
 coverage/
 .DS_Store
 *.log
@@ -11,9 +12,10 @@ whisper-models/
 whisper-cpp/
 dist-electron/
 release/
+main.cjs
+启动LexiRead.bat
 
 # Large binaries - not suitable for git
-ffmpeg/
 *.exe
 
 # IDE
@@ -24,6 +26,9 @@ ffmpeg/
 
 # OS
 Thumbs.db
+
+# Unused / pending
+server/faster_whisper_transcribe.py
 
 # Brainstorming artifacts
 .superpowers/

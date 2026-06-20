@@ -1,6 +1,8 @@
 // Minimal DOMMatrix/DOMPoint/DOMRect polyfill for pdfjs-dist in Node.js main process.
 // Vendored & simplified from @napi-rs/canvas/geometry.js
 
+;(() => {
+
 const M11 = 0, M12 = 1, M13 = 2, M14 = 3;
 const M21 = 4, M22 = 5, M23 = 6, M24 = 7;
 const M31 = 8, M32 = 9, M33 = 10, M34 = 11;
@@ -214,3 +216,5 @@ class DOMRect {
 globalThis.DOMMatrix = DOMMatrix;
 globalThis.DOMPoint = DOMPoint;
 globalThis.DOMRect = DOMRect;
+
+})();
