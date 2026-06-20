@@ -165,7 +165,7 @@ npm run electron:package
 2. `npm run electron:build-main` — 构建 Electron 主进程/预加载脚本到 `dist-electron/`
 3. `electron-builder` — 将所有内容打包为安装程序
 
-输出位于 `dist-package/` 目录：
+输出位于 `release/` 目录：
 - **Windows**：NSIS 安装程序（`.exe`）
 - **macOS**：DMG 镜像
 - **Linux**：AppImage

@@ -34,7 +34,11 @@
       "Bash(python -c ' *)",
       "Bash(python -c \"import os; path='./whisper-models/models--Systran--faster-whisper-small/snapshots'; [print\\(os.path.join\\(r,f\\)\\) for r,d,fs in os.walk\\(path\\) for f in fs if os.path.isfile\\(os.path.join\\(r,f\\)\\)]\")",
       "Bash(whereis yt-dlp *)",
-      "Bash(New-Item -ItemType Directory -Force -Path \"f:\\\\Dev\\\\lexiread\\\\whisper-cpp\\\\Release\", \"f:\\\\Dev\\\\lexiread\\\\whisper-cpp\\\\models\")"
+      "Bash(New-Item -ItemType Directory -Force -Path \"f:\\\\Dev\\\\lexiread\\\\whisper-cpp\\\\Release\", \"f:\\\\Dev\\\\lexiread\\\\whisper-cpp\\\\models\")",
+      "Bash(node \"f:\\\\Dev\\\\lexiread\\\\scripts\\\\setup-whisper.cjs\")",
+      "Bash(curl -L -o \"f:\\\\Dev\\\\lexiread\\\\whisper-cpp\\\\models\\\\ggml-tiny.bin\" \"https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin\" --connect-timeout 10 --max-time 300 -w \"\\\\nHTTP %{http_code}  Size: %{size_download}\")",
+      "Bash(curl -sL \"https://api.github.com/repos/ggerganov/whisper.cpp/releases/latest\")",
+      "PowerShell(if \\(-not \\(Test-Path \"f:\\\\Dev\\\\lexiread\\\\whisper-cpp\\\\models\"\\)\\) { New-Item -ItemType Directory -Path \"f:\\\\Dev\\\\lexiread\\\\whisper-cpp\\\\models\" -Force } ; Write-Output \"Models dir ready\")"
     ],
     "additionalDirectories": [
       "\\tmp",

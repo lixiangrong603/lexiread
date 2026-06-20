@@ -32,3 +32,4 @@ server/faster_whisper_transcribe.py
 
 # Brainstorming artifacts
 .superpowers/
+docs/superpowers/
